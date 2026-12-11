@@ -6,8 +6,9 @@ Arquitectura Multi-Agente Zero-Waste: Orquestador Router -> Loader -> Memory -> 
 """
 
 import os
-from typing import List, Optional
+from typing import Dict, List, Optional
 
+import requests
 from dotenv import load_dotenv
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage
 from langchain_groq import ChatGroq
@@ -22,6 +23,11 @@ from AX_Chat.Context_Loader import load_context
 from AX_Chat.Memory_Agent import summarize_old_history
 
 load_dotenv(os.path.join(parent_dir, '.env'))
+
+NVIDIA_AX_CHAT_API_KEY = os.getenv("NVIDIA_AX_CHAT_API_KEY")
+NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").rstrip("/")
+NVIDIA_CHAT_MODEL = os.getenv("NVIDIA_CHAT_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_TIMEOUT_SECONDS = int(os.getenv("NVIDIA_AX_CHAT_TIMEOUT", "25"))
 
 GROQ_API_KEY = os.getenv("GROQ_RESPONDER_API_KEY") or os.getenv("GROQ_API_KEY")
 PRIMARY_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
@@ -63,12 +69,59 @@ def _format_recent_context(history: List[BaseMessage], limit: int = 4) -> str:
     return "\n".join(lines)
 
 
+def _messages_to_openai_dicts(messages: List[BaseMessage]) -> List[Dict[str, str]]:
+    """Convierte mensajes de LangChain al formato estándar OpenAI/NVIDIA NIM."""
+    role_map = {
+        "system": "system",
+        "human": "user",
+        "user": "user",
+        "ai": "assistant",
+        "assistant": "assistant",
+    }
+    formatted: List[Dict[str, str]] = []
+    for msg in messages:
+        msg_type = getattr(msg, "type", "user")
+        role = role_map.get(msg_type, "user")
+        formatted.append({"role": role, "content": str(msg.content)})
+    return formatted
+
+
+def _invoke_nvidia_nemotron(messages: List[BaseMessage]) -> str:
+    """Invoca Nemotron en NVIDIA NIM con thinking desactivado para baja latencia."""
+    if not NVIDIA_AX_CHAT_API_KEY:
+        raise RuntimeError("NVIDIA_AX_CHAT_API_KEY no configurada")
+
+    response = requests.post(
+        f"{NVIDIA_BASE_URL}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {NVIDIA_AX_CHAT_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": NVIDIA_CHAT_MODEL,
+            "messages": _messages_to_openai_dicts(messages),
+            "temperature": 0.45,
+            "max_tokens": 2048,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        timeout=NVIDIA_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"NVIDIA NIM HTTP {response.status_code}: {response.text[:250]}")
+
+    data = response.json()
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content")
+    if not content or not str(content).strip():
+        raise RuntimeError("NVIDIA NIM devolvió contenido vacío")
+    return str(content).strip()
+
+
 def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) -> str:
     """
     Punto de entrada: Orquesta Router (con contexto) -> Loader -> Memory -> LLM Respondedor.
     """
-    if not GROQ_API_KEY:
-        return "Error: GROQ_API_KEY no configurada en el entorno."
+    if not NVIDIA_AX_CHAT_API_KEY and not GROQ_API_KEY:
+        return "Error: Ni NVIDIA_AX_CHAT_API_KEY ni GROQ_API_KEY están configuradas en el entorno."
 
     last_user_msg = ""
     for msg in reversed(history):
@@ -109,15 +162,21 @@ def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) ->
     messages = [SystemMessage(content=SYSTEM_PROMPT)] + recent_history
 
     try:
-        response = llm.invoke(messages)
-        return response.content
-    except Exception as primary_err:
-        print(f"[AX Agent] Fallback a {FALLBACK_MODEL} por error en {PRIMARY_MODEL}: {primary_err}")
+        return _invoke_nvidia_nemotron(messages)
+    except Exception as nvidia_err:
+        print(f"[AX Agent] Fallback a Groq ({PRIMARY_MODEL}) por error en {NVIDIA_CHAT_MODEL}: {nvidia_err}")
+        if not GROQ_API_KEY:
+            return f"AX Core Error: {str(nvidia_err)}"
         try:
-            response = fallback_llm.invoke(messages)
+            response = llm.invoke(messages)
             return response.content
-        except Exception as fallback_err:
-            return f"AX Core Error: {str(fallback_err)}"
+        except Exception as primary_err:
+            print(f"[AX Agent] Fallback secundario a {FALLBACK_MODEL} por error en {PRIMARY_MODEL}: {primary_err}")
+            try:
+                response = fallback_llm.invoke(messages)
+                return response.content
+            except Exception as fallback_err:
+                return f"AX Core Error: {str(fallback_err)}"
 
 
 if __name__ == "__main__":
