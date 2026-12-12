@@ -234,16 +234,16 @@ def entrenar_qlora_remote(model_name: str, dataset_list: list, user_id: str = ""
     else:
         train_dataset = full_dataset
 
-    # Ajustar hiperparámetros dinámicamente para evitar overfitting
-    if num_samples <= 15:
+    # Ajustar hiperparámetros dinámicamente para evitar overfitting y asegurar convergencia en datasets cortos
+    if num_samples <= 25:
         per_device_bs = 1
-        grad_accum = 2
-        num_epochs = 3
-        learning_rate = 1e-4
-    elif num_samples <= 50:
+        grad_accum = 1
+        num_epochs = 6
+        learning_rate = 2e-4
+    elif num_samples <= 60:
         per_device_bs = 2
         grad_accum = 2
-        num_epochs = 3
+        num_epochs = 4
         learning_rate = 1.5e-4
     else:
         per_device_bs = 4
