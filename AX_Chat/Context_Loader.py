@@ -15,10 +15,11 @@ def load_context(selected_files: Optional[List[str]] = None) -> str:
     """Lee el CORE base + Contexto Dinámico Seleccionado por el Router."""
     prompts_dir = os.path.join(current_dir, 'prompts')
 
-    # Core ligero: identidad y reglas conversacionales; la documentación de GLYNNE se inyecta bajo demanda
+    # Core base: identidad, reglas conversacionales y conocimiento esencial de GLYNNE S.A.S.
     core_files = [
         'persona.md',
         'rules.md',
+        'knowledge.md',
     ]
 
     files_to_load = core_files + (selected_files if selected_files else [])

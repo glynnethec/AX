@@ -63,10 +63,11 @@ Módulos disponibles:
 - policies (Privacidad, términos de servicio, política de cookies)
 
 Reglas:
-1. Si el mensaje es charla general, saludo, despedida o una petición técnica/de código/análisis que NO trata sobre GLYNNE ni pide herramientas del Panel, retorna [].
-2. Si el usuario hace una pregunta de seguimiento sobre un tema de GLYNNE ("¿y cómo funciona eso?", "cuéntame más"), usa el contexto reciente para mantener los módulos relevantes.
-3. Selecciona máximo 3 módulos por turno para mantener el contexto limpio.
-4. Responde ÚNICAMENTE con un array JSON válido de strings (sin Markdown ni texto adicional). Ej: ["platform_tools", "navigation"] o []
+1. Si es un saludo simple o despedida ("Hola", "Gracias", "Ok") que no pide información, retorna [].
+2. Si pregunta en qué puedes ayudar, qué hace GLYNNE, casos reales o cómo conectar un proyecto, incluye los módulos relevantes como `platform_tools`, `solutions` o `servex`.
+3. Si el usuario hace una pregunta de seguimiento sobre un tema de GLYNNE ("¿y cómo funciona eso?", "cuéntame más"), usa el contexto reciente para mantener los módulos relevantes.
+4. Selecciona máximo 3 módulos por turno para mantener el contexto limpio.
+5. Responde ÚNICAMENTE con un array JSON válido de strings (sin Markdown ni texto adicional). Ej: ["platform_tools", "solutions", "servex"] o []
 {context_block}
 Último mensaje del usuario: "{user_input}"
 """
