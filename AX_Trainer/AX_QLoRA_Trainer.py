@@ -99,7 +99,7 @@ DEFAULT_DATASET = [
 
 # Definición del contenedor en la nube de Modal
 image = (
-    modal.Image.debian_slim(python_version="3.10")
+    modal.Image.debian_slim(python_version="3.11")
     .apt_install("git", "build-essential", "cmake", "curl")
     .pip_install(
         "python-dotenv",
