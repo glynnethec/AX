@@ -10,8 +10,8 @@ load_dotenv()
 # Integrado en GLYNNE_LOGIC_2026
 # =============================================================================
 
-# Modelo por defecto
-DEFAULT_MODEL = "unsloth/Qwen2.5-0.5B-Instruct"
+# Modelo por defecto (equilibrio óptimo entre calidad en español y velocidad en T4)
+DEFAULT_MODEL = "unsloth/Qwen2.5-1.5B-Instruct"
 
 # Dataset por defecto enriquecido para evitar sobreajuste (overfitting) y optimizar alineación
 DEFAULT_DATASET = [
@@ -159,15 +159,16 @@ def entrenar_qlora_remote(model_name: str, dataset_list: list, user_id: str = ""
         chat_template = chat_template_type,
     )
 
-    print("🎯 [AX_TRAINER] Inyectando adaptadores LoRA (r=16, alpha=16)...")
+    print("🎯 [AX_TRAINER] Inyectando adaptadores RSLoRA (r=32, alpha=32)...")
     model = FastLanguageModel.get_peft_model(
         model,
-        r = 16,
+        r = 32,
         target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-        lora_alpha = 16,
+        lora_alpha = 32,
         lora_dropout = 0,
         bias = "none",
         use_gradient_checkpointing = "unsloth",
+        use_rslora = True,
         random_state = 3407,
     )
 
@@ -202,65 +203,108 @@ def entrenar_qlora_remote(model_name: str, dataset_list: list, user_id: str = ""
 
     formatted_texts = []
     for item in base_dataset:
-        sys_prompt = item.get("instruction", "Eres un asistente de IA amable, claro y profesional.").strip()
-        user_input = item.get("input", "").strip()
-        assistant_output = item.get("output", "").strip()
+        sys_prompt = str(item.get("instruction") or "Eres un asistente de IA amable, claro y profesional.").strip()
+        user_input = str(item.get("input", "")).strip()
+        assistant_output = str(item.get("output", "")).strip()
+        if not user_input or not assistant_output:
+            continue
 
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_input},
-            {"role": "assistant", "content": assistant_output}
-        ]
+        messages = [{"role": "system", "content": sys_prompt}]
+        raw_history = item.get("history")
+        if isinstance(raw_history, list):
+            for turn in raw_history:
+                if isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and str(turn.get("content", "")).strip():
+                    messages.append({"role": turn["role"], "content": str(turn["content"]).strip()})
+        messages.append({"role": "user", "content": user_input})
+        messages.append({"role": "assistant", "content": assistant_output})
 
         text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
         formatted_texts.append(text)
 
-    dataset = Dataset.from_dict({"text": formatted_texts})
+    full_dataset = Dataset.from_dict({"text": formatted_texts})
     num_samples = len(formatted_texts)
     print(f"📊 [AX_TRAINER] Total de ejemplos tras formatear y enriquecer: {num_samples}")
+
+    eval_dataset = None
+    if num_samples >= 20:
+        split = full_dataset.train_test_split(test_size=0.1, seed=3407)
+        train_dataset = split["train"]
+        eval_dataset = split["test"]
+        print(f"🧪 [AX_TRAINER] Split Train/Eval: {len(train_dataset)} entrenamiento / {len(eval_dataset)} validación")
+    else:
+        train_dataset = full_dataset
 
     # Ajustar hiperparámetros dinámicamente para evitar overfitting
     if num_samples <= 15:
         per_device_bs = 1
-        grad_accum = 1
-        num_epochs = 4
+        grad_accum = 2
+        num_epochs = 3
         learning_rate = 1e-4
     elif num_samples <= 50:
         per_device_bs = 2
         grad_accum = 2
         num_epochs = 3
-        learning_rate = 2e-4
+        learning_rate = 1.5e-4
     else:
         per_device_bs = 4
         grad_accum = 2
         num_epochs = 3
-        learning_rate = 2e-4
+        learning_rate = 1.5e-4
 
     print(f"🧠 [AX_TRAINER] Ejecutando SFTTrainer ({num_epochs} Épocas, LR={learning_rate}, BatchSize={per_device_bs})...")
+    training_kwargs = dict(
+        per_device_train_batch_size = per_device_bs,
+        gradient_accumulation_steps = grad_accum,
+        num_train_epochs = num_epochs,
+        learning_rate = learning_rate,
+        warmup_ratio = 0.08,
+        weight_decay = 0.01,
+        lr_scheduler_type = "cosine",
+        fp16 = not torch.cuda.is_bf16_supported(),
+        bf16 = torch.cuda.is_bf16_supported(),
+        logging_steps = 1,
+        output_dir = "/tmp/outputs",
+        optim = "adamw_8bit",
+        seed = 3407,
+    )
+    if eval_dataset is not None:
+        training_kwargs["eval_strategy"] = "epoch"
+        training_kwargs["per_device_eval_batch_size"] = per_device_bs
+
     trainer = SFTTrainer(
         model = model,
         tokenizer = tokenizer,
-        train_dataset = dataset,
+        train_dataset = train_dataset,
+        eval_dataset = eval_dataset,
         dataset_text_field = "text",
         max_seq_length = 2048,
         dataset_num_proc = 2,
         packing = False,
-        args = TrainingArguments(
-            per_device_train_batch_size = per_device_bs,
-            gradient_accumulation_steps = grad_accum,
-            num_train_epochs = num_epochs,
-            learning_rate = learning_rate,
-            warmup_steps = 5,
-            lr_scheduler_type = "cosine",
-            fp16 = not torch.cuda.is_bf16_supported(),
-            bf16 = torch.cuda.is_bf16_supported(),
-            logging_steps = 1,
-            output_dir = "/tmp/outputs",
-            optim = "adamw_8bit",
-            seed = 3407,
-        ),
+        args = TrainingArguments(**training_kwargs),
     )
-    trainer.train()
+
+    # Entrenar únicamente sobre las respuestas del asistente (response-only loss)
+    try:
+        from unsloth.chat_templates import train_on_responses_only
+        template_markers = {
+            "qwen-2.5": ("<|im_start|>user\n", "<|im_start|>assistant\n"),
+            "llama-3": ("<|start_header_id|>user<|end_header_id|>\n\n", "<|start_header_id|>assistant<|end_header_id|>\n\n"),
+            "phi-3": ("<|user|>\n", "<|assistant|>\n"),
+        }
+        inst_part, resp_part = template_markers.get(chat_template_type, template_markers["llama-3"])
+        trainer = train_on_responses_only(trainer, instruction_part=inst_part, response_part=resp_part)
+        print(f"🎯 [AX_TRAINER] Response-only masking activado ({chat_template_type}).")
+    except Exception as mask_err:
+        print(f"⚠️ [AX_TRAINER] Response-only masking omitido (continuando con SFT estándar): {mask_err}")
+
+    train_result = trainer.train()
+    print(f"📈 [AX_TRAINER] Métricas finales -> train_loss: {getattr(train_result, 'training_loss', 'N/A')}")
+    if eval_dataset is not None:
+        try:
+            eval_metrics = trainer.evaluate()
+            print(f"📉 [AX_TRAINER] Validación -> eval_loss: {eval_metrics.get('eval_loss', 'N/A')}")
+        except Exception as eval_err:
+            print(f"⚠️ [AX_TRAINER] No se pudo calcular eval_loss: {eval_err}")
 
     output_path = _user_model_path(user_id)
     # 1. Limpiar completamente archivos previos en el volumen de Modal para evitar tensores huérfanos de arquitecturas anteriores
@@ -276,6 +320,20 @@ def entrenar_qlora_remote(model_name: str, dataset_list: list, user_id: str = ""
     tokenizer.save_pretrained(output_path)
     volume.commit()
     print("✅ [AX_TRAINER] Adaptadores LoRA y tokenizer guardados correctamente.")
+
+    # 2.5 Guardar Modelfile listo para Ollama
+    try:
+        modelfile_path = os.path.join(output_path, "Modelfile")
+        with open(modelfile_path, "w", encoding="utf-8") as mf:
+            mf.write(
+                "FROM ./unsloth.Q4_K_M.gguf\n"
+                "PARAMETER temperature 0.4\n"
+                "PARAMETER top_p 0.9\n"
+                "PARAMETER repeat_penalty 1.15\n"
+                'SYSTEM "Eres un asistente empresarial entrenado con AX GLYNNE."\n'
+            )
+    except Exception:
+        pass
 
     # 3. Exportar a formato GGUF con tolerancia a fallos
     print("\n📦 [AX_TRAINER] Exportando modelo a formato GGUF (q4_k_m)...")
@@ -313,7 +371,7 @@ _CACHED_MTIME = 0
     scaledown_window=300,
     volumes={"/models": volume}
 )
-def inferir_modelo_remote(prompt: str, instruction: str = "Responder de forma amable y concisa.", user_id: str = ""):
+def inferir_modelo_remote(prompt: str, instruction: str = "Responder de forma amable y concisa.", user_id: str = "", history: list = None):
     import os
     import torch
     from unsloth import FastLanguageModel
@@ -390,10 +448,16 @@ def inferir_modelo_remote(prompt: str, instruction: str = "Responder de forma am
         tokenizer = _CACHED_TOKENIZER
 
     sys_instruction = instruction or "Eres un asistente de IA amable, claro y profesional."
-    messages = [
-        {"role": "system", "content": sys_instruction},
-        {"role": "user", "content": prompt}
-    ]
+    messages = [{"role": "system", "content": sys_instruction}]
+    if isinstance(history, list):
+        for turn in history[-10:]:
+            if isinstance(turn, dict):
+                raw_role = str(turn.get("role", "")).lower()
+                role = "assistant" if raw_role in ("ai", "assistant") else "user"
+                content = str(turn.get("content", "")).strip()
+                if content:
+                    messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": prompt})
 
     inputs = tokenizer.apply_chat_template(
         messages,
@@ -405,7 +469,7 @@ def inferir_modelo_remote(prompt: str, instruction: str = "Responder de forma am
     with torch.inference_mode():
         outputs = model.generate(
             input_ids = inputs,
-            max_new_tokens = 180,
+            max_new_tokens = 420,
             use_cache = True,
             temperature = 0.4,
             top_p = 0.9,

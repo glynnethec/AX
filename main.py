@@ -810,6 +810,7 @@ async def download_trained_model(user: AuthUser = Depends(get_current_user)):
 class TestChatRequest(BaseModel):
     prompt: str
     instruction: Optional[str] = "Responder la duda del cliente."
+    history: Optional[List[Dict[str, str]]] = None
 
 @app.post("/api/train/test_chat")
 async def test_chat_trained_model(req: TestChatRequest, user: AuthUser = Depends(get_current_user)):
@@ -826,6 +827,7 @@ async def test_chat_trained_model(req: TestChatRequest, user: AuthUser = Depends
                 req.prompt,
                 req.instruction or "Responder la duda del cliente de forma amable y concisa.",
                 safe_user_id(user_id),
+                req.history,
             )
         except Exception as call_err:
             err_msg = str(call_err)
