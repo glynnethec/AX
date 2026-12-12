@@ -19,7 +19,7 @@ import threading
 from elevenlabs.client import ElevenLabs
 
 
-from AX_Chat.AX_Agent import run_ax_agent
+from AX_Chat.AX_Agent import run_ax_agent, stream_ax_agent
 from AX_Voice.AX_Voice_Agent import (
     run_ax_voice_agent,
     llm,
@@ -302,6 +302,43 @@ async def process_chat(request: ChatRequest, http_request: Request, user: AuthUs
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error en el servidor: {str(e)}")
+
+
+@app.post("/api/chat/stream")
+async def process_chat_stream(request: ChatRequest, user: AuthUser = Depends(get_current_user)):
+    user_id = resolve_user_id(user, request.user_id)
+    check_rate_limit(f"chat:{user_id}", limit=30, window_seconds=60)
+
+    langchain_msgs = []
+    for msg in request.messages:
+        role = msg.role.lower()
+        if role == "user":
+            langchain_msgs.append(HumanMessage(content=msg.content))
+        elif role in ["ai", "assistant"]:
+            langchain_msgs.append(AIMessage(content=msg.content))
+
+    if not langchain_msgs:
+        raise HTTPException(status_code=400, detail="El historial está vacío.")
+
+    resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
+
+    def event_stream():
+        try:
+            for token in stream_ax_agent(langchain_msgs, resolved_name):
+                yield f"data: {json.dumps({'type': 'delta', 'text': token}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.post("/api/voice_transcribe")
 async def transcribe_voice_audio(

@@ -5,8 +5,9 @@ Agente conversacional de Interfaz de Usuario.
 Arquitectura Multi-Agente Zero-Waste: Orquestador Router -> Loader -> Memory -> LLM Respondedor.
 """
 
+import json
 import os
-from typing import Dict, List, Optional
+from typing import Dict, Generator, List, Optional
 
 import requests
 from dotenv import load_dotenv
@@ -116,13 +117,57 @@ def _invoke_nvidia_nemotron(messages: List[BaseMessage]) -> str:
     return str(content).strip()
 
 
-def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) -> str:
-    """
-    Punto de entrada: Orquesta Router (con contexto) -> Loader -> Memory -> LLM Respondedor.
-    """
-    if not NVIDIA_AX_CHAT_API_KEY and not GROQ_API_KEY:
-        return "Error: Ni NVIDIA_AX_CHAT_API_KEY ni GROQ_API_KEY están configuradas en el entorno."
+def _stream_nvidia_nemotron(messages: List[BaseMessage]) -> Generator[str, None, None]:
+    """Transmite tokens en tiempo real desde NVIDIA NIM (Nemotron)."""
+    if not NVIDIA_AX_CHAT_API_KEY:
+        raise RuntimeError("NVIDIA_AX_CHAT_API_KEY no configurada")
 
+    with requests.post(
+        f"{NVIDIA_BASE_URL}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {NVIDIA_AX_CHAT_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": NVIDIA_CHAT_MODEL,
+            "messages": _messages_to_openai_dicts(messages),
+            "temperature": 0.45,
+            "max_tokens": 2048,
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        stream=True,
+        timeout=NVIDIA_TIMEOUT_SECONDS,
+    ) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"NVIDIA NIM HTTP {response.status_code}: {response.text[:250]}")
+
+        response.encoding = "utf-8"
+        emitted = False
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload_str = line[5:].strip()
+            if payload_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(payload_str)
+            except json.JSONDecodeError:
+                continue
+            delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+            if delta:
+                emitted = True
+                yield str(delta)
+
+        if not emitted:
+            raise RuntimeError("NVIDIA NIM stream finalizó sin contenido")
+
+
+def _prepare_ax_messages(history: List[BaseMessage], user_name: Optional[str] = None) -> List[BaseMessage]:
+    """Ejecuta Router -> Context Loader -> Memory y construye la lista de mensajes para el LLM."""
     last_user_msg = ""
     for msg in reversed(history):
         if (hasattr(msg, 'type') and msg.type in ["human", "user"]) or isinstance(msg, HumanMessage):
@@ -159,7 +204,17 @@ def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) ->
     else:
         recent_history = history
 
-    messages = [SystemMessage(content=SYSTEM_PROMPT)] + recent_history
+    return [SystemMessage(content=SYSTEM_PROMPT)] + recent_history
+
+
+def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) -> str:
+    """
+    Punto de entrada: Orquesta Router (con contexto) -> Loader -> Memory -> LLM Respondedor.
+    """
+    if not NVIDIA_AX_CHAT_API_KEY and not GROQ_API_KEY:
+        return "Error: Ni NVIDIA_AX_CHAT_API_KEY ni GROQ_API_KEY están configuradas en el entorno."
+
+    messages = _prepare_ax_messages(history, user_name=user_name)
 
     try:
         return _invoke_nvidia_nemotron(messages)
@@ -177,6 +232,40 @@ def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) ->
                 return response.content
             except Exception as fallback_err:
                 return f"AX Core Error: {str(fallback_err)}"
+
+
+def stream_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) -> Generator[str, None, None]:
+    """
+    Versión streaming de run_ax_agent: transmite tokens en tiempo real con Nemotron y fallback a Groq.
+    """
+    if not NVIDIA_AX_CHAT_API_KEY and not GROQ_API_KEY:
+        yield "Error: Ni NVIDIA_AX_CHAT_API_KEY ni GROQ_API_KEY están configuradas en el entorno."
+        return
+
+    messages = _prepare_ax_messages(history, user_name=user_name)
+
+    try:
+        yield from _stream_nvidia_nemotron(messages)
+        return
+    except Exception as nvidia_err:
+        print(f"[AX Agent Stream] Fallback a Groq ({PRIMARY_MODEL}) por error en {NVIDIA_CHAT_MODEL}: {nvidia_err}")
+        if not GROQ_API_KEY:
+            yield f"AX Core Error: {str(nvidia_err)}"
+            return
+
+    try:
+        for chunk in llm.stream(messages):
+            if getattr(chunk, "content", None):
+                yield str(chunk.content)
+        return
+    except Exception as primary_err:
+        print(f"[AX Agent Stream] Fallback secundario a {FALLBACK_MODEL} por error en {PRIMARY_MODEL}: {primary_err}")
+        try:
+            for chunk in fallback_llm.stream(messages):
+                if getattr(chunk, "content", None):
+                    yield str(chunk.content)
+        except Exception as fallback_err:
+            yield f"AX Core Error: {str(fallback_err)}"
 
 
 if __name__ == "__main__":

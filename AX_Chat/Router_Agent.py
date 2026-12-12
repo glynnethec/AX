@@ -27,6 +27,7 @@ router_llm = ChatGroq(
 VALID_MODULES = {
     "platform_tools",
     "knowledge",
+    "navigation",
     "about",
     "methodology",
     "solutions",
@@ -50,6 +51,7 @@ Analiza el último mensaje del usuario (y el contexto reciente si existe) y sele
 Módulos disponibles:
 - platform_tools (Herramientas del Panel: Free AI Models API / Sub-API keys, Create Your Own Model / QLoRA, Model Library / GGUF-FP16-EXL2, AX Chat, AX Voice)
 - knowledge (Qué hace GLYNNE, servicios B2B principales, diferenciador frente a chatbots genéricos)
+- navigation (Rutas del Panel y enlaces web oficiales de axglynne.com)
 - about (Filosofía, tesis, modelo dual: GLYNNE S.A.S. B2B vs. AX GLYNNE I+D)
 - methodology (Cómo trabajamos: Auditar antes de IA, gobernanza determinista, multi-agente, HITL)
 - solutions (Soluciones técnicas: QA Autónomo, Extracción/Orquestación de Datos, Infraestructura RAG/LLMs)
@@ -61,10 +63,10 @@ Módulos disponibles:
 - policies (Privacidad, términos de servicio, política de cookies)
 
 Reglas:
-1. Si el usuario hace una pregunta de seguimiento ("¿y cómo funciona eso?", "cuéntame más", "¿cuál me sirve?"), usa el contexto reciente para mantener o ampliar los módulos relevantes del tema actual.
-2. Selecciona máximo 3 módulos por turno para mantener el contexto limpio y sin redundancia.
-3. Si es un saludo simple o despedida ("Hola", "Gracias", "Ok") que no pide información, retorna [].
-4. Responde ÚNICAMENTE con un array JSON válido de strings (sin Markdown ni texto adicional). Ej: ["platform_tools", "onboarding"]
+1. Si el mensaje es charla general, saludo, despedida o una petición técnica/de código/análisis que NO trata sobre GLYNNE ni pide herramientas del Panel, retorna [].
+2. Si el usuario hace una pregunta de seguimiento sobre un tema de GLYNNE ("¿y cómo funciona eso?", "cuéntame más"), usa el contexto reciente para mantener los módulos relevantes.
+3. Selecciona máximo 3 módulos por turno para mantener el contexto limpio.
+4. Responde ÚNICAMENTE con un array JSON válido de strings (sin Markdown ni texto adicional). Ej: ["platform_tools", "navigation"] o []
 {context_block}
 Último mensaje del usuario: "{user_input}"
 """
@@ -86,4 +88,4 @@ Reglas:
         return []
     except Exception as e:
         print(f"[AX Router] Fallo en parseo JSON: {e}")
-        return ["knowledge.md", "platform_tools.md"]
+        return []
