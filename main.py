@@ -111,7 +111,7 @@ MessageModel.model_rebuild()
 ChatRequest.model_rebuild()
 
 USAGE_FILE = os.path.join(BASE_DIR, "tts_usage.json")
-MAX_CHARS = 7000
+MAX_CHARS = 10000
 RESET_SECONDS = 48 * 3600
 _usage_lock = threading.Lock()
 
@@ -243,6 +243,51 @@ def clean_text_for_tts(text: str) -> str:
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     return cleaned.strip()
 
+# Mapa fonético determinista para que TTS en español pronuncie correctamente marcas y siglas técnicas
+_PHONETIC_ES_RULES = [
+    (r"\bAX[\s_-]*GLYNNE\b", "Ax Glain"),
+    (r"\bGLYNNE\b", "Glain"),
+    (r"\baxglynne\.com\b", "axglain punto com"),
+    (r"\bSERVEXcopilot\b", "Servex Copilot"),
+    (r"\bServex\s+US\b", "Servex Iu-Es"),
+    (r"\bALYSA\b", "Alisa"),
+    (r"\bQLoRA\b", "Cu-Lora"),
+    (r"\bGGUF\b", "Ge-Ge-U-Efe"),
+    (r"\bFP16\b", "Efe-Pe dieciséis"),
+    (r"\bEXL2\b", "E-Equis-Ele dos"),
+    (r"\bMCP\b", "Eme-Ce-Pe"),
+    (r"\bLLMs\b", "Ele-Ele-Emes"),
+    (r"\bLLM\b", "Ele-Ele-Eme"),
+    (r"\bHITL\b", "humano en el bucle"),
+    (r"\bQA\b", "Cu-A"),
+    (r"\bCET\s+Designer\b", "Cet Disáiner"),
+    (r"\bCET\b", "Cet"),
+    (r"\bOFDA\s+XML\b", "Ofda Equis-Eme-Ele"),
+    (r"\bXML\b", "Equis-Eme-Ele"),
+    (r"\bXLSX\b", "Excel"),
+    (r"\bCSV\b", "Ce-Ese-Ve"),
+    (r"\bPDF\b", "Pe-De-Efe"),
+    (r"\bSSO\b", "Ese-Ese-O"),
+    (r"\bRLS\b", "Erre-Ele-Ese"),
+    (r"\bNVIDIA\s+NIM\b", "Envidia Nim"),
+    (r"\bNVIDIA\b", "Envidia"),
+    (r"\bNemotron\b", "Nemotrón"),
+    (r"\bFine[- ]Tuning\b", "Fain Tiuning"),
+    (r"\bHarness\b", "Járnes"),
+    (r"\bAI\b", "A-I"),
+]
+
+def phonetic_for_tts(text: str, language: str = "es") -> str:
+    """Adapta nombres propios y siglas técnicas a fonética natural solo para el motor TTS."""
+    if not text:
+        return ""
+    if (language or "es").lower().startswith("en"):
+        return text
+    out = text
+    for pattern, repl in _PHONETIC_ES_RULES:
+        out = re.sub(pattern, repl, out, flags=re.IGNORECASE)
+    return out
+
 def split_into_sentences(text: str) -> List[str]:
     """Divide el texto en oraciones naturales para TTS."""
     parts = re.split(r'(?<=[.!?…])\s+|(?<=\.\.\.)\s*', text)
@@ -251,8 +296,9 @@ def split_into_sentences(text: str) -> List[str]:
 async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
     """Genera audio natural con edge_tts sin aceleración artificial."""
     import edge_tts
+    spoken_text = phonetic_for_tts(sentence, language)
     voice_name = "en-US-ChristopherNeural" if language == "en" else "es-CO-SalomeNeural"
-    communicate = edge_tts.Communicate(sentence, voice_name, rate="+6%", volume="+0%")
+    communicate = edge_tts.Communicate(spoken_text, voice_name, rate="+6%", volume="+0%")
     audio_data = b""
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -261,11 +307,12 @@ async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
 
 async def tts_elevenlabs_sentence(sentence: str, api_key: str, language: str = "es") -> bytes:
     """Genera audio con ElevenLabs preservando prosodia continua (en executor para no bloquear)."""
+    spoken_text = phonetic_for_tts(sentence, language)
     def _sync():
         client = ElevenLabs(api_key=api_key)
         voice_id = "ut2XM2wJyIZLTtW6lFzZ" if language == "en" else "DY9A332o69lIyb5Cox4v"
         gen = client.text_to_speech.convert(
-            text=sentence,
+            text=spoken_text,
             voice_id=voice_id,
             model_id="eleven_turbo_v2_5",
         )
@@ -486,44 +533,39 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         # ── 2. TTS CON PROSODIA CONTINUA (SIN CORTES POR ORACIÓN) ───────────
         user_usage = get_user_tts_usage(user_id, user=user)
         is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
-        use_mock_tts = bool(request.use_mock_tts) or is_quota_locked
+        if is_quota_locked:
+            raise HTTPException(
+                status_code=429,
+                detail="Cuota de 10,000 caracteres de voz agotada.",
+            )
+
+        use_mock_tts = bool(request.use_mock_tts)
         audio_data = b""
 
         if not use_mock_tts:
             response_len = len(ai_response)
             eleven_api_key = os.getenv("ELEVENLABS_API_KEY")
 
-            if eleven_api_key and user_usage["chars_used"] + response_len <= MAX_CHARS:
+            if eleven_api_key:
                 try:
                     # Una sola síntesis continua para preservar entonación, pausas y naturalidad
                     audio_data = await tts_elevenlabs_sentence(ai_response, eleven_api_key, request.language)
 
-                    new_total = user_usage["chars_used"] + response_len
+                    new_total = min(MAX_CHARS, user_usage["chars_used"] + response_len)
                     reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
                     user_usage = update_user_tts_usage(
                         user_id,
-                        new_total,
+                        MAX_CHARS if reached_limit else new_total,
                         user_usage["start_time"],
                         exhausted=reached_limit,
                         reset_at=(time.time() + RESET_SECONDS) if reached_limit else user_usage.get("reset_at"),
                         user=user,
                     )
                 except Exception as e:
-                    print(f"Error con ElevenLabs, usando edge_tts: {e}")
+                    print(f"Error técnico con ElevenLabs, usando edge_tts: {e}")
                     use_mock_tts = True
             else:
-                if not eleven_api_key:
-                    print("Falta ELEVENLABS_API_KEY. Usando edge_tts.")
-                else:
-                    print(f"Límite de ElevenLabs alcanzado para usuario {safe_user_id(user_id)[:8]}…. Bloqueando ElevenLabs por 48h y usando edge_tts.")
-                    user_usage = update_user_tts_usage(
-                        user_id,
-                        MAX_CHARS,
-                        user_usage["start_time"],
-                        exhausted=True,
-                        reset_at=time.time() + RESET_SECONDS,
-                        user=user,
-                    )
+                print("Falta ELEVENLABS_API_KEY. Usando edge_tts.")
                 use_mock_tts = True
 
         if use_mock_tts:
@@ -591,6 +633,29 @@ async def process_voice_chat_stream(request: ChatRequest, http_request: Request,
     if not langchain_msgs:
         raise HTTPException(status_code=400, detail="El historial está vacío.")
 
+    user_usage = get_user_tts_usage(user_id, user=user)
+    is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
+    if is_quota_locked:
+        current_time = time.time()
+        reset_at = float(user_usage.get("reset_at") or (user_usage["start_time"] + RESET_SECONDS))
+        hours_until_reset = round(max(0.0, reset_at - current_time) / 3600.0, 1)
+        async def _quota_err_stream():
+            payload = {
+                "type": "quota_exhausted",
+                "exhausted": True,
+                "chars_used": MAX_CHARS,
+                "max_chars": MAX_CHARS,
+                "available_chars": 0,
+                "hours_until_reset": hours_until_reset,
+                "reset_at": reset_at,
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        return StreamingResponse(
+            _quota_err_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
     resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
     language = request.language or "es"
     messages = await run_in_threadpool(prepare_voice_messages, langchain_msgs, language, resolved_name)
@@ -598,8 +663,8 @@ async def process_voice_chat_stream(request: ChatRequest, http_request: Request,
     async def event_stream():
         try:
             user_usage = get_user_tts_usage(user_id, user=user)
-            is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
-            use_mock_tts = bool(request.use_mock_tts) or is_quota_locked
+            is_quota_locked_inner = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
+            use_mock_tts = bool(request.use_mock_tts)
             eleven_api_key = os.getenv("ELEVENLABS_API_KEY")
 
             if not use_mock_tts and not eleven_api_key:
@@ -621,15 +686,11 @@ async def process_voice_chat_stream(request: ChatRequest, http_request: Request,
 
                 audio_bytes = b""
                 if not use_mock_tts and eleven_api_key:
-                    projected = user_usage["chars_used"] + chars_consumed_now + len(clean_block)
-                    if projected <= MAX_CHARS:
-                        try:
-                            audio_bytes = await tts_elevenlabs_sentence(clean_block, eleven_api_key, language)
-                            chars_consumed_now += len(clean_block)
-                        except Exception as tts_err:
-                            print(f"[Voice Stream] ElevenLabs fallback a Edge TTS: {tts_err}")
-                            use_mock_tts = True
-                    else:
+                    try:
+                        audio_bytes = await tts_elevenlabs_sentence(clean_block, eleven_api_key, language)
+                        chars_consumed_now += len(clean_block)
+                    except Exception as tts_err:
+                        print(f"[Voice Stream] ElevenLabs fallback técnico a Edge TTS: {tts_err}")
                         use_mock_tts = True
 
                 if use_mock_tts or not audio_bytes:
@@ -686,13 +747,13 @@ async def process_voice_chat_stream(request: ChatRequest, http_request: Request,
                 reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
                 user_usage = update_user_tts_usage(
                     user_id,
-                    new_total,
+                    MAX_CHARS if reached_limit else new_total,
                     user_usage["start_time"],
                     exhausted=reached_limit,
                     reset_at=(time.time() + RESET_SECONDS) if reached_limit else user_usage.get("reset_at"),
                     user=user,
                 )
-            elif not is_quota_locked and not use_mock_tts and eleven_api_key and user_usage["chars_used"] >= MAX_CHARS:
+            elif not is_quota_locked_inner and not use_mock_tts and eleven_api_key and user_usage["chars_used"] >= MAX_CHARS:
                 user_usage = update_user_tts_usage(
                     user_id,
                     MAX_CHARS,
