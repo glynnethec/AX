@@ -23,6 +23,7 @@ class ModelEvaluation:
     filename: str
     file_size_gb: float
     required_mem_gb: float
+    mem_usage_pct: float
     context_tokens: int
     run_mode: str          # "VRAM" | "Híbrido (VRAM+RAM)" | "CPU (RAM)" | "OOM"
     fit_status: str        # "ÓPTIMO" | "AJUSTADO" | "LENTO" | "NO CABE"
@@ -179,14 +180,14 @@ def evaluate_catalog(
 
         q_penalty = QUANT_BPW_MAP.get(best_q, {}).get("quality_penalty", 10.0)
         score_quality = max(10.0, round(float(m.get("base_quality", 80.0)) - q_penalty, 1))
-        score_speed = min(100.0, round((est_tok_s / 35.0) * 100.0, 1))
+        score_speed = min(100.0, round((est_tok_s / 25.0) * 100.0, 1))
         score_context = min(100.0, round((ctx_used / 8192.0) * 100.0, 1))
 
         if run_mode == "OOM":
             total_score = 0.0
         else:
             total_score = round(
-                score_fit * 0.35 + score_quality * 0.30 + score_speed * 0.25 + score_context * 0.10,
+                score_quality * 0.42 + score_fit * 0.28 + score_speed * 0.20 + score_context * 0.10,
                 1,
             )
 
@@ -199,6 +200,16 @@ def evaluate_catalog(
         ngl = 99 if run_mode == "VRAM" else (20 if "Híbrido" in run_mode else 0)
         run_cmd = f"llama-cli -m {filename} -ngl {ngl} -c {ctx_used} -cnv"
 
+        if run_mode == "VRAM" and vram_pool > 0:
+            mem_pct = round((req_mem / vram_pool) * 100.0, 1)
+        elif "Híbrido" in run_mode and combined_pool > 0:
+            mem_pct = round((req_mem / combined_pool) * 100.0, 1)
+        elif run_mode == "CPU (RAM)" and ram_pool > 0:
+            mem_pct = round((req_mem / ram_pool) * 100.0, 1)
+        else:
+            ref_pool = vram_pool if has_gpu else ram_pool
+            mem_pct = round((req_mem / max(ref_pool, 0.1)) * 100.0, 1)
+
         evaluations.append(ModelEvaluation(
             model_id=m["id"],
             name=m["name"],
@@ -210,6 +221,7 @@ def evaluate_catalog(
             filename=filename,
             file_size_gb=file_gb,
             required_mem_gb=req_mem,
+            mem_usage_pct=mem_pct,
             context_tokens=ctx_used,
             run_mode=run_mode,
             fit_status=fit_status,
@@ -276,4 +288,14 @@ def build_ai_diagnostic_narrative(hw: HardwareProfile, evals: List[ModelEvaluati
         "summary": summary,
         "top_pick": top.to_dict() if top else None,
         "next_steps": steps,
+        "ecosystem_advisory": (
+            f"Además de ejecutar **{top.name if top else 'modelos open-weights'}** en tu máquina, "
+            "el ecosistema **GLYNNE Core** te ofrece dos vías complementarias para llevar tu proyecto a producción:\n\n"
+            "• **API Gratuita para Proyectos (`Free AI Models API`):** Si no deseas saturar tu hardware local o necesitas "
+            "potencia superior (70B+ / baja latencia) para tus apps, backends o automatizaciones, puedes generar tu API Key "
+            "gratuita en `https://axglynne.com/models_provider`.\n\n"
+            f"• **Reentrenamiento QLoRA GLYNNE (`Fine-Tuning Privado`):** Podemos tomar **{top.name if top else 'el modelo ideal para tu equipo'}** "
+            "(o cualquier modelo compatible de la tabla) y reentrenarlo con tus propios datos, documentos, tono y reglas de negocio "
+            "usando **QLoRA GLYNNE**, entregándote pesos listos para correr 100% en tu equipo local: `https://axglynne.com/Create_you_GLYNNE_model`"
+        ),
     }

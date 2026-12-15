@@ -9,6 +9,7 @@ Cuando sea útil para que el usuario pase a la acción o explore una herramienta
 - Free AI Models API (Gateway OpenAI-compatible y Sub-APIs): `/models_provider`
 - Create Your Own Model / Studio QLoRA: `/TrainModel` y `/Create_you_GLYNNE_model`
 - Model Library (Descarga de modelos GGUF / locales): `/Librarymodel`
+- AX-FIT Hardware Evaluator (CLI `glynne-ax-fit` para evaluar hardware local y compatibilidad GGUF, sin login): `/AXfit_hardware_evaluator`
 - Catálogo y Benchmarks de Modelos: `/ia_vailable`
 - Documentación Técnica y APIs: `/docs`
 
