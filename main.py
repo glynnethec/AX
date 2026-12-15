@@ -412,21 +412,54 @@ async def transcribe_voice_audio(
     if not audio_bytes or len(audio_bytes) < 400:
         return {"status": "success", "text": ""}
 
-    raw_name = (file.filename or "voice.webm").lower()
-    if any(raw_name.endswith(ext) for ext in (".webm", ".mp4", ".m4a", ".ogg", ".wav", ".mp3", ".mpeg")):
-        safe_filename = raw_name
+    # Detectar formato real por magic bytes antes de confiar en la extensión
+    if audio_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        safe_filename = "voice.webm"
+    elif b"ftyp" in audio_bytes[:16]:
+        safe_filename = "voice.mp4"
+    elif audio_bytes.startswith(b"OggS"):
+        safe_filename = "voice.ogg"
+    elif audio_bytes.startswith(b"RIFF"):
+        safe_filename = "voice.wav"
     else:
-        ctype = (file.content_type or "").lower()
-        if "mp4" in ctype or "m4a" in ctype or "aac" in ctype:
-            safe_filename = "voice.m4a"
-        elif "ogg" in ctype:
-            safe_filename = "voice.ogg"
-        elif "wav" in ctype:
-            safe_filename = "voice.wav"
+        raw_name = (file.filename or "voice.webm").lower()
+        if any(raw_name.endswith(ext) for ext in (".webm", ".mp4", ".m4a", ".ogg", ".wav", ".mp3", ".mpeg")):
+            safe_filename = raw_name
         else:
-            safe_filename = "voice.webm"
+            ctype = (file.content_type or "").lower()
+            if "mp4" in ctype:
+                safe_filename = "voice.mp4"
+            elif "m4a" in ctype or "aac" in ctype:
+                safe_filename = "voice.m4a"
+            elif "ogg" in ctype:
+                safe_filename = "voice.ogg"
+            elif "wav" in ctype:
+                safe_filename = "voice.wav"
+            else:
+                safe_filename = "voice.webm"
 
     lang_code = "en" if (language or "").lower().startswith("en") else "es"
+
+    def _transcode_to_wav(raw: bytes, src_name: str) -> Optional[bytes]:
+        import shutil
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return None
+        ext = os.path.splitext(src_name)[1] or ".bin"
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=True) as src_f, tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as dst_f:
+            src_f.write(raw)
+            src_f.flush()
+            proc = subprocess.run(
+                [ffmpeg_bin, "-y", "-i", src_f.name, "-ar", "16000", "-ac", "1", "-f", "wav", dst_f.name],
+                capture_output=True,
+                timeout=10,
+            )
+            if proc.returncode == 0:
+                dst_f.seek(0)
+                data = dst_f.read()
+                if len(data) > 44:
+                    return data
+        return None
 
     def _run_whisper() -> str:
         from groq import Groq
@@ -441,15 +474,27 @@ async def transcribe_voice_audio(
             )
             return getattr(resp, "text", "") or ""
         except Exception as e:
-            print(f"[Voice STT] Fallback a whisper-large-v3 por error en turbo: {e}")
-            resp = client.audio.transcriptions.create(
-                file=(safe_filename, audio_bytes),
-                model="whisper-large-v3",
-                language=lang_code,
-                temperature=0.0,
-                response_format="json",
-            )
-            return getattr(resp, "text", "") or ""
+            print(f"[Voice STT] Fallback por error en turbo ({safe_filename}, {len(audio_bytes)}B): {e}")
+            wav_bytes = _transcode_to_wav(audio_bytes, safe_filename)
+            target_file = ("voice.wav", wav_bytes) if wav_bytes else (safe_filename, audio_bytes)
+            try:
+                resp = client.audio.transcriptions.create(
+                    file=target_file,
+                    model="whisper-large-v3-turbo",
+                    language=lang_code,
+                    temperature=0.0,
+                    response_format="json",
+                )
+                return getattr(resp, "text", "") or ""
+            except Exception:
+                resp = client.audio.transcriptions.create(
+                    file=target_file,
+                    model="whisper-large-v3",
+                    language=lang_code,
+                    temperature=0.0,
+                    response_format="json",
+                )
+                return getattr(resp, "text", "") or ""
 
     try:
         raw_text = await run_in_threadpool(_run_whisper)
