@@ -5,6 +5,7 @@ Agente conversacional de Interfaz de Usuario.
 Arquitectura Multi-Agente Zero-Waste: Orquestador Router -> Loader -> Memory -> LLM Respondedor.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from typing import Dict, Generator, List, Optional
@@ -87,8 +88,21 @@ def _messages_to_openai_dicts(messages: List[BaseMessage]) -> List[Dict[str, str
     return formatted
 
 
-def _invoke_nvidia_nemotron(messages: List[BaseMessage]) -> str:
-    """Invoca Nemotron en NVIDIA NIM con thinking desactivado para baja latencia."""
+def _should_enable_thinking(user_msg: str) -> bool:
+    """Activa thinking solo en consultas complejas de arquitectura o estrategia."""
+    text = (user_msg or "").lower()
+    if len(text) < 45:
+        return False
+    deep_signals = (
+        "arquitectura", "architecture", "diseña", "design", "compara", "compare",
+        "estrategia", "strategy", "pipeline", "harness", "implementa", "implement",
+        "migrar", "migrate", "seguridad", "security", "por qué", "why", "cómo funciona",
+    )
+    return any(sig in text for sig in deep_signals)
+
+
+def _invoke_nvidia_nemotron(messages: List[BaseMessage], enable_thinking: bool = False) -> str:
+    """Invoca Nemotron en NVIDIA NIM con thinking adaptativo."""
     if not NVIDIA_AX_CHAT_API_KEY:
         raise RuntimeError("NVIDIA_AX_CHAT_API_KEY no configurada")
 
@@ -103,7 +117,7 @@ def _invoke_nvidia_nemotron(messages: List[BaseMessage]) -> str:
             "messages": _messages_to_openai_dicts(messages),
             "temperature": 0.45,
             "max_tokens": 2048,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": enable_thinking},
         },
         timeout=NVIDIA_TIMEOUT_SECONDS,
     )
@@ -167,18 +181,36 @@ def _stream_nvidia_nemotron(messages: List[BaseMessage]) -> Generator[str, None,
 
 
 def _prepare_ax_messages(history: List[BaseMessage], user_name: Optional[str] = None) -> List[BaseMessage]:
-    """Ejecuta Router -> Context Loader -> Memory y construye la lista de mensajes para el LLM."""
+    """Ejecuta Router y Memory en paralelo -> Context Loader -> System + Historial."""
     last_user_msg = ""
     for msg in reversed(history):
         if (hasattr(msg, 'type') and msg.type in ["human", "user"]) or isinstance(msg, HumanMessage):
             last_user_msg = msg.content
             break
 
-    selected_modules = []
-    normalized_msg = last_user_msg.strip().lower().rstrip(".!?¡¿")
-    if last_user_msg and normalized_msg not in FAST_GREETINGS:
+    MAX_HISTORY = 14
+    need_router = bool(last_user_msg and last_user_msg.strip().lower().rstrip(".!?¡¿") not in FAST_GREETINGS)
+    need_memory = len(history) > MAX_HISTORY
+
+    selected_modules: List[str] = []
+    memory_summary = ""
+
+    if need_router and need_memory:
         recent_context = _format_recent_context(history)
-        selected_modules = route_intent(last_user_msg, recent_context)
+        old_history = history[:-MAX_HISTORY]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_router = pool.submit(route_intent, last_user_msg, recent_context)
+            f_memory = pool.submit(summarize_old_history, old_history)
+            selected_modules = f_router.result()
+            memory_summary = f_memory.result()
+    else:
+        if need_router:
+            recent_context = _format_recent_context(history)
+            selected_modules = route_intent(last_user_msg, recent_context)
+        if need_memory:
+            memory_summary = summarize_old_history(history[:-MAX_HISTORY])
+
+    if selected_modules:
         print(f"\n[AX Router] Módulos adicionales inyectados: {selected_modules}\n")
 
     SYSTEM_PROMPT = load_context(selected_modules) or DEFAULT_SYSTEM_PROMPT
@@ -191,13 +223,8 @@ def _prepare_ax_messages(history: List[BaseMessage], user_name: Optional[str] = 
             "pero NUNCA lo repitas en todos los mensajes."
         )
 
-    # Mantener hasta 14 mensajes (7 turnos) para preservar coherencia y evitar repeticiones
-    MAX_HISTORY = 14
-    if len(history) > MAX_HISTORY:
+    if need_memory:
         recent_history = history[-MAX_HISTORY:]
-        old_history = history[:-MAX_HISTORY]
-
-        memory_summary = summarize_old_history(old_history)
         if memory_summary:
             print(f"\n[AX Memory Agent] Resumen generado:\n{memory_summary}\n")
             SYSTEM_PROMPT += f"\n\n[MEMORIA DE TURNOS ANTERIORES - NO REPETIR LO YA EXPLICADO]:\n{memory_summary}"
@@ -214,10 +241,17 @@ def run_ax_agent(history: List[BaseMessage], user_name: Optional[str] = None) ->
     if not NVIDIA_AX_CHAT_API_KEY and not GROQ_API_KEY:
         return "Error: Ni NVIDIA_AX_CHAT_API_KEY ni GROQ_API_KEY están configuradas en el entorno."
 
+    last_user_msg = ""
+    for msg in reversed(history):
+        if (hasattr(msg, 'type') and msg.type in ["human", "user"]) or isinstance(msg, HumanMessage):
+            last_user_msg = str(msg.content)
+            break
+
     messages = _prepare_ax_messages(history, user_name=user_name)
+    enable_thinking = _should_enable_thinking(last_user_msg)
 
     try:
-        return _invoke_nvidia_nemotron(messages)
+        return _invoke_nvidia_nemotron(messages, enable_thinking=enable_thinking)
     except Exception as nvidia_err:
         print(f"[AX Agent] Fallback a Groq ({PRIMARY_MODEL}) por error en {NVIDIA_CHAT_MODEL}: {nvidia_err}")
         if not GROQ_API_KEY:

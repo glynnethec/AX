@@ -1,16 +1,21 @@
 # NAVEGACIÓN Y RUTAS DEL ECOSISTEMA
 Cuando sea útil para que el usuario pase a la acción o explore una herramienta de la que están hablando, comparte el enlace correspondiente de forma natural:
 
-## Herramientas del Panel (Rutas Internas)
+## Herramientas y Experiencias de la Plataforma
+- Chat Público (sin registro, hasta 20,000 caracteres por pestaña): `/AX_chat_public`
+- Chat Interno (con historial en Supabase): `/AX_chat`
+- GLYNNE Advisor por Voz (solo desktop): `/AX_voice`
 - Panel Principal (Hub de herramientas): `/Panel`
 - Free AI Models API (Gateway OpenAI-compatible y Sub-APIs): `/models_provider`
-- Create Your Own Model (Entrenamiento QLoRA): `/Create_you_GLYNNE_model`
+- Create Your Own Model / Studio QLoRA: `/TrainModel` y `/Create_you_GLYNNE_model`
 - Model Library (Descarga de modelos GGUF / locales): `/Librarymodel`
-- GLYNNE Advisor por Voz: `/AX_voice`
+- Catálogo y Benchmarks de Modelos: `/ia_vailable`
+- Documentación Técnica y APIs: `/docs`
 
 ## Secciones Corporativas B2B (Web Oficial)
 - Metodología ("AI Harness & Auditar antes de IA"): https://axglynne.com/Methodology
 - Soluciones y Caso de Estudio SERVEXcopilot × ALYSA: https://axglynne.com/Servex_solution
+- Industrias y Sectores (24+ verticales): https://axglynne.com/Industries
 - Plataforma SERVEXcopilot (Workspace en producción): https://servexcopilot.com
 - Cliente Servex US: https://servex-us.com
 - Historia, Filosofía y Misión de GLYNNE: https://axglynne.com/About

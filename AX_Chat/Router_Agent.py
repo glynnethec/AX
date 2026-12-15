@@ -39,6 +39,30 @@ VALID_MODULES = {
     "policies",
 }
 
+def _keyword_fallback_modules(user_input: str) -> List[str]:
+    """Fallback determinista por palabras clave si el LLM del Router falla o devuelve JSON inválido."""
+    text = (user_input or "").lower()
+    mapping = [
+        ("servex", ["servex", "alysa", "cet", "xml", "db3", "catálogo", "catalogo"]),
+        ("platform_tools", ["api", "sub-api", "qlora", "entrenar", "gguf", "library", "biblioteca", "panel", "voz", "voice"]),
+        ("methodology", ["metodolog", "auditar", "harness", "hitl", "determinis", "cómo trabajan"]),
+        ("solutions", ["solucion", "qa ", "rag", "extracción", "extraccion", "automatiz"]),
+        ("industries", ["industria", "sector", "salud", "finanza", "legal", "logística", "logistica", "retail"]),
+        ("onboarding", ["contratar", "precio", "agendar", "sesión", "sesion", "contacto", "empezar"]),
+        ("about", ["quiénes", "quienes", "filosof", "modelo dual", "glynne"]),
+        ("team", ["ceo", "alexander", "quiroga", "equipo", "fundador"]),
+        ("legal", ["nit", "dirección", "direccion", "teléfono", "telefono", "correo", "email", "legal"]),
+        ("navigation", ["ruta", "link", "enlace", "página", "pagina", "url"]),
+    ]
+    selected: List[str] = []
+    for mod, keywords in mapping:
+        if any(k in text for k in keywords) and mod in VALID_MODULES:
+            selected.append(f"{mod}.md")
+        if len(selected) >= 4:
+            break
+    return selected or ["about.md", "platform_tools.md"]
+
+
 def route_intent(user_input: str, recent_context: str = "") -> List[str]:
     """
     Analiza el mensaje actual junto con el contexto reciente y devuelve los módulos requeridos.
@@ -66,7 +90,7 @@ Reglas:
 1. Si es un saludo simple o despedida ("Hola", "Gracias", "Ok") que no pide información, retorna [].
 2. Si pregunta en qué puedes ayudar, qué hace GLYNNE, casos reales o cómo conectar un proyecto, incluye los módulos relevantes como `platform_tools`, `solutions` o `servex`.
 3. Si el usuario hace una pregunta de seguimiento sobre un tema de GLYNNE ("¿y cómo funciona eso?", "cuéntame más"), usa el contexto reciente para mantener los módulos relevantes.
-4. Selecciona máximo 3 módulos por turno para mantener el contexto limpio.
+4. Selecciona máximo 4 módulos por turno para mantener el contexto limpio y completo.
 5. Responde ÚNICAMENTE con un array JSON válido de strings (sin Markdown ni texto adicional). Ej: ["platform_tools", "solutions", "servex"] o []
 {context_block}
 Último mensaje del usuario: "{user_input}"
@@ -85,8 +109,9 @@ Reglas:
 
         selected = json.loads(content)
         if isinstance(selected, list):
-            return [f"{s}.md" for s in selected if isinstance(s, str) and s in VALID_MODULES]
-        return []
+            modules = [f"{s}.md" for s in selected if isinstance(s, str) and s in VALID_MODULES]
+            return modules[:4]
+        return _keyword_fallback_modules(user_input)
     except Exception as e:
-        print(f"[AX Router] Fallo en parseo JSON: {e}")
-        return []
+        print(f"[AX Router] Fallo en parseo JSON, usando fallback determinista: {e}")
+        return _keyword_fallback_modules(user_input)
