@@ -212,7 +212,7 @@ def _stream_nvidia_nemotron_voice(messages: List[BaseMessage]) -> Generator[str,
             "chat_template_kwargs": {"enable_thinking": False},
         },
         stream=True,
-        timeout=(4, min(NVIDIA_TIMEOUT_SECONDS, 7)),
+        timeout=(3.5, min(NVIDIA_TIMEOUT_SECONDS, 6)),
     ) as response:
         if response.status_code != 200:
             raise RuntimeError(f"NVIDIA NIM HTTP {response.status_code}: {response.text[:250]}")
@@ -220,8 +220,8 @@ def _stream_nvidia_nemotron_voice(messages: List[BaseMessage]) -> Generator[str,
         response.encoding = "utf-8"
         emitted = False
         for raw_line in response.iter_lines(decode_unicode=True):
-            if not emitted and (time.monotonic() - started_at) > 9.0:
-                raise TimeoutError("NVIDIA NIM superó el límite de latencia para voz (9s)")
+            if not emitted and (time.monotonic() - started_at) > 5.5:
+                raise TimeoutError("NVIDIA NIM superó el límite de latencia para voz (5.5s)")
             if not raw_line:
                 continue
             line = raw_line.strip()

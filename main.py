@@ -641,6 +641,181 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
             action_task.cancel()
         raise HTTPException(status_code=500, detail=f"Error en el servidor: {str(e)}")
 
+
+@app.post("/api/voice_chat/stream")
+async def process_voice_chat_stream(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_optional_user)):
+    """
+    Pipeline de voz en streaming oración-por-oración (NDJSON):
+    Empieza a reproducir la primera oración (~1.2s) mientras el LLM y el TTS generan el resto.
+    """
+    user_id = resolve_user_id(user, request.user_id)
+    check_rate_limit(f"voice:{user_id}", limit=30, window_seconds=60)
+
+    langchain_msgs = []
+    for msg in request.messages:
+        role = msg.role.lower()
+        if role == "user":
+            langchain_msgs.append(HumanMessage(content=msg.content))
+        elif role in ["ai", "assistant"]:
+            langchain_msgs.append(AIMessage(content=msg.content))
+
+    if not langchain_msgs:
+        raise HTTPException(status_code=400, detail="El historial está vacío.")
+
+    resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
+    lang_code = request.language or "es"
+
+    user_usage = get_user_tts_usage(user_id, user=user)
+    is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
+    eleven_api_key = os.getenv("ELEVENLABS_API_KEY")
+    use_mock_tts = bool(request.use_mock_tts) or is_quota_locked or not eleven_api_key
+
+    async def event_generator():
+        t_start = time.monotonic()
+        loop = asyncio.get_running_loop()
+        sentence_queue: asyncio.Queue = asyncio.Queue()
+        full_text_parts: List[str] = []
+        stop_flag = threading.Event()
+
+        def _producer():
+            sentence_buffer = ""
+            idx = 0
+            try:
+                for token in stream_ax_voice_tokens(
+                    langchain_msgs,
+                    language=lang_code,
+                    user_name=resolved_name,
+                ):
+                    if stop_flag.is_set():
+                        break
+                    full_text_parts.append(token)
+                    sentence_buffer += token
+
+                    should_flush = bool(re.search(r'[.!?…]\s*$', sentence_buffer) or '...' in sentence_buffer)
+                    if not should_flush and len(sentence_buffer) >= 140 and re.search(r'[,;:]\s*$', sentence_buffer):
+                        should_flush = True
+
+                    if should_flush:
+                        candidate = sentence_buffer.strip()
+                        if len(candidate) > 2:
+                            loop.call_soon_threadsafe(sentence_queue.put_nowait, ("sentence", idx, candidate))
+                            idx += 1
+                        sentence_buffer = ""
+
+                if not stop_flag.is_set() and sentence_buffer.strip() and len(sentence_buffer.strip()) > 2:
+                    loop.call_soon_threadsafe(sentence_queue.put_nowait, ("sentence", idx, sentence_buffer.strip()))
+                    idx += 1
+            except Exception as prod_err:
+                loop.call_soon_threadsafe(sentence_queue.put_nowait, ("error", str(prod_err), ""))
+            finally:
+                loop.call_soon_threadsafe(sentence_queue.put_nowait, ("eof", idx, ""))
+
+        producer_task = loop.run_in_executor(None, _producer)
+        nonlocal use_mock_tts, user_usage
+        chars_consumed_this_turn = 0
+        chunk_count = 0
+
+        initial_engine = "edge" if use_mock_tts else "elevenlabs"
+        yield json.dumps({"type": "meta", "used_engine": initial_engine}) + "\n"
+
+        try:
+            while True:
+                if await http_request.is_disconnected():
+                    stop_flag.set()
+                    break
+
+                kind, val1, val2 = await sentence_queue.get()
+                if kind == "eof":
+                    break
+                if kind == "error":
+                    yield json.dumps({"type": "error", "detail": str(val1)}) + "\n"
+                    return
+
+                sent_idx = int(val1)
+                sentence_text = str(val2)
+                spoken_sentence = normalize_for_tts(sentence_text, lang_code)
+                if not spoken_sentence:
+                    continue
+
+                if await http_request.is_disconnected():
+                    stop_flag.set()
+                    break
+
+                audio_bytes = b""
+                if not use_mock_tts and eleven_api_key:
+                    projected = user_usage["chars_used"] + chars_consumed_this_turn + len(sentence_text)
+                    if projected <= MAX_CHARS:
+                        try:
+                            audio_bytes = await tts_elevenlabs_sentence(spoken_sentence, eleven_api_key, lang_code)
+                            chars_consumed_this_turn += len(sentence_text)
+                        except Exception as el_err:
+                            print(f"[Voice Stream] Fallback a edge_tts: {el_err}")
+                            use_mock_tts = True
+                    else:
+                        use_mock_tts = True
+
+                if use_mock_tts or not audio_bytes:
+                    try:
+                        audio_bytes = await tts_edge_sentence(spoken_sentence, lang_code)
+                    except Exception as edge_err:
+                        print(f"[Voice Stream] Error edge_tts: {edge_err}")
+                        audio_bytes = b""
+
+                chunk_count += 1
+                yield json.dumps({
+                    "type": "audio_chunk",
+                    "index": sent_idx,
+                    "text": sentence_text,
+                    "audio_base64": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else "",
+                }) + "\n"
+
+            await producer_task
+
+            if chars_consumed_this_turn > 0:
+                new_total = user_usage["chars_used"] + chars_consumed_this_turn
+                reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
+                user_usage = update_user_tts_usage(
+                    user_id,
+                    new_total,
+                    user_usage["start_time"],
+                    exhausted=reached_limit,
+                    reset_at=(time.time() + RESET_SECONDS) if reached_limit else user_usage.get("reset_at"),
+                    user=user,
+                )
+
+            user_usage = get_user_tts_usage(user_id, user=user)
+            current_time = time.time()
+            reset_at = float(user_usage.get("reset_at") or (user_usage["start_time"] + RESET_SECONDS))
+            hours_until_reset = round(max(0.0, reset_at - current_time) / 3600.0, 1)
+            available_chars = 0 if user_usage.get("exhausted") else max(0, MAX_CHARS - user_usage["chars_used"])
+            used_engine = "edge" if use_mock_tts else "elevenlabs"
+            full_reply = "".join(full_text_parts).strip()
+
+            print(f"[Voice Stream] Done user={safe_user_id(user_id)[:12]} engine={used_engine} chunks={chunk_count} total={time.monotonic() - t_start:.2f}s")
+            yield json.dumps({
+                "type": "done",
+                "reply": full_reply,
+                "used_engine": used_engine,
+                "chars_used": user_usage["chars_used"],
+                "max_chars": MAX_CHARS,
+                "available_chars": available_chars,
+                "hours_until_reset": hours_until_reset,
+                "reset_at": reset_at,
+                "exhausted": bool(user_usage.get("exhausted")),
+            }) + "\n"
+        finally:
+            stop_flag.set()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/api/tts_status")
 async def get_tts_status(user_id: Optional[str] = "default_user", user: AuthUser = Depends(get_optional_user)):
     user_id = resolve_user_id(user, user_id)
