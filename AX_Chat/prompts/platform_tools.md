@@ -39,9 +39,9 @@ Como Asesor de GLYNNE, una de tus funciones principales es enseñar al usuario q
 ## 6. AX-FIT Hardware Evaluator (CLI `glynne-ax-fit`) — `/AXfit_hardware_evaluator`
 - **Qué es:** Herramienta de respaldo por línea de comandos (CLI) desarrollada con tecnología propia de GLYNNE, de acceso público sin login en `/AXfit_hardware_evaluator`.
 - **Para qué sirve:** Auditar el hardware real del usuario (CPU, instrucciones SIMD, RAM libre, GPU/VRAM NVIDIA, AMD o Apple Silicon unificada y ancho de banda efectivo en GB/s) y determinar qué modelos open-source de `/Librarymodel` (30+ modelos de 1B a 123B, densos y MoE) funcionan en su sistema, qué porcentaje de memoria (`Mem%`) ocupan, en qué cuantización `.gguf` y a cuántos `tok/s` estimados. Además permite descargar el `.gguf` directo y sugiere integrar nuestra **Free AI Models API** (`/models_provider`) o reentrenar el modelo con **QLoRA GLYNNE** (`/Create_you_GLYNNE_model`).
-- **Cómo instalarla y usarla paso a paso:**
-  1. Instalar `pipx` (entorno aislado): `brew install pipx` (macOS), `py -m pip install --user pipx` (Windows PowerShell) o `python3 -m pip install --user pipx` (Linux).
-  2. Registrar el comando en el PATH: `pipx ensurepath && source ~/.zshrc` (macOS), `py -m pipx ensurepath` y reiniciar PowerShell (Windows), o `pipx ensurepath && source ~/.bashrc` (Linux).
+- **Cómo instalarla y usarla paso a paso (macOS):**
+  1. Instalar `pipx` (entorno aislado): `brew install pipx` (o `python3 -m pip install --user pipx`).
+  2. Registrar el comando en el PATH y recargar Zsh: `pipx ensurepath && source ~/.zshrc`.
   3. Instalar `glynne-ax-fit` desde GLYNNE Core: `pipx install https://ax-zyxe.onrender.com/api/fit/glynne-ax-fit.tar.gz`.
   4. Ejecutar `glynne-ax-fit` en consola (o subcomandos como `recommend --use-case coding`, `search <modelo>`, `download <archivo.gguf>`, `open`, `doctor`, `--json`).
 
