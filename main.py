@@ -502,6 +502,8 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         # ── 1. STREAMING DEL LLM (Nemotron + Contexto Dinámico + Fallback Groq) ──
         resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
         lang_code = request.language or "es"
+        t_voice_start = time.monotonic()
+        print(f"[Voice Chat] Start user={safe_user_id(user_id)[:12]} lang={lang_code} msgs={len(langchain_msgs)}")
 
         def _collect_voice_sentences():
             full_text = ""
@@ -530,6 +532,7 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
             return ai_resp, collected_sentences
 
         ai_response, sentences = await run_in_threadpool(_collect_voice_sentences)
+        print(f"[Voice Chat] LLM done in {time.monotonic() - t_voice_start:.2f}s len={len(ai_response)}")
 
         # Si el usuario ya salió de AX_voice, no se genera audio (ahorra cuota de ElevenLabs)
         await ensure_connected(http_request)
@@ -604,6 +607,7 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         # ── 3. RESPUESTA ─────────────────────────────────────────────────────
         audio_base64 = base64.b64encode(audio_data).decode("utf-8")
         used_engine = "edge" if use_mock_tts else "elevenlabs"
+        print(f"[Voice Chat] TTS done engine={used_engine} audio_bytes={len(audio_data)} total={time.monotonic() - t_voice_start:.2f}s")
 
         user_usage = get_user_tts_usage(user_id, user=user)
         current_time = time.time()

@@ -9,6 +9,7 @@ para respuestas naturales, dinámicas y conscientes del contexto real de GLYNNE.
 import json
 import os
 import sys
+import time
 from typing import Dict, Generator, List, Optional
 
 import requests
@@ -191,10 +192,11 @@ def prepare_voice_messages(
 
 
 def _stream_nvidia_nemotron_voice(messages: List[BaseMessage]) -> Generator[str, None, None]:
-    """Transmite tokens en tiempo real desde NVIDIA NIM (Nemotron) para baja latencia en voz."""
+    """Transmite tokens en tiempo real desde NVIDIA NIM (Nemotron) con timeout corto para voz."""
     if not NVIDIA_AX_CHAT_API_KEY:
         raise RuntimeError("NVIDIA_AX_CHAT_API_KEY no configurada")
 
+    started_at = time.monotonic()
     with requests.post(
         f"{NVIDIA_BASE_URL}/chat/completions",
         headers={
@@ -210,7 +212,7 @@ def _stream_nvidia_nemotron_voice(messages: List[BaseMessage]) -> Generator[str,
             "chat_template_kwargs": {"enable_thinking": False},
         },
         stream=True,
-        timeout=NVIDIA_TIMEOUT_SECONDS,
+        timeout=(4, min(NVIDIA_TIMEOUT_SECONDS, 7)),
     ) as response:
         if response.status_code != 200:
             raise RuntimeError(f"NVIDIA NIM HTTP {response.status_code}: {response.text[:250]}")
@@ -218,6 +220,8 @@ def _stream_nvidia_nemotron_voice(messages: List[BaseMessage]) -> Generator[str,
         response.encoding = "utf-8"
         emitted = False
         for raw_line in response.iter_lines(decode_unicode=True):
+            if not emitted and (time.monotonic() - started_at) > 9.0:
+                raise TimeoutError("NVIDIA NIM superó el límite de latencia para voz (9s)")
             if not raw_line:
                 continue
             line = raw_line.strip()
