@@ -33,8 +33,8 @@ Como Asesor de GLYNNE, una de tus funciones principales es enseñar al usuario q
   3. Descarga el archivo cuantizado (por ejemplo `.gguf`) o el `Modelfile` para correrlo localmente con herramientas como Ollama, LM Studio o llama.cpp.
 
 ## 5. GLYNNE Advisor (Voice) — `/AX_voice`
-- **Qué es:** El asesor estratégico de GLYNNE con síntesis y reconocimiento de voz en tiempo real (baja latencia).
-- **Para qué sirve:** Conversar de forma hablada y natural sobre nuestros servicios B2B, arquitectura o herramientas del Panel, con capacidad además de abrir secciones de la plataforma por comando de voz.
+- **Qué es:** El asesor estratégico de GLYNNE con síntesis y reconocimiento de voz en tiempo real (impulsado por NVIDIA Nemotron y contexto dinámico).
+- **Para qué sirve:** Conversar de forma hablada y natural sobre nuestros servicios B2B, metodología AI Harness, caso Servex o herramientas del Panel, guiando verbalmente al usuario dentro de la plataforma.
 
 ---
 

@@ -255,15 +255,65 @@ async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
             audio_data += chunk["data"]
     return audio_data
 
+def normalize_for_tts(text: str, language: str = "es") -> str:
+    """Limpia Markdown y adapta siglas/marcas para pronunciación natural en TTS."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"[*_`#>]+", " ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    lang = "en" if (language or "").lower().startswith("en") else "es"
+    if lang == "es":
+        replacements = [
+            (r"\bAX[\s\-]?GLYNNE\b", "Áx Glain"),
+            (r"\bGLYNNE\b", "Glain"),
+            (r"\bSERVEX\b", "Sérvex"),
+            (r"\bNVIDIA\b", "Envidia"),
+            (r"\bAX\b", "Áx"),
+            (r"\bIA\b", "inteligencia artificial"),
+            (r"\bAI\b", "inteligencia artificial"),
+            (r"\bQLoRA\b", "Cu Lora"),
+            (r"\bGGUF\b", "ge ge u efe"),
+            (r"\bMCP\b", "eme ce pe"),
+            (r"\bLLMs?\b", "modelos de lenguaje"),
+            (r"\bXML\b", "equis eme ele"),
+            (r"\bSSO\b", "ese ese o"),
+            (r"\bDeepSeek\b", "Dip Sik"),
+            (r"\bQwen\b", "Cuen"),
+            (r"\bNemotron\b", "Némotron"),
+            (r"\bfine[\s\-]?tuning\b", "fain tiuning"),
+            (r"\bopen[\s\-]?weights\b", "oupen ueits"),
+            (r"\bstreaming\b", "striming"),
+            (r"\bpipeline\b", "paiplain"),
+            (r"\bharness\b", "jarnes"),
+            (r"\bcopilot\b", "copáilot"),
+        ]
+    else:
+        replacements = [
+            (r"\bAX[\s\-]?GLYNNE\b", "Ax Glain"),
+            (r"\bGLYNNE\b", "Glain"),
+        ]
+
+    for pattern, repl in replacements:
+        cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 async def tts_elevenlabs_sentence(sentence: str, api_key: str, language: str = "es") -> bytes:
-    """Genera audio para una sola oración con ElevenLabs (en executor para no bloquear)."""
+    """Genera audio expresivo y continuo con ElevenLabs (en executor para no bloquear)."""
     def _sync():
         client = ElevenLabs(api_key=api_key)
         voice_id = "ut2XM2wJyIZLTtW6lFzZ" if language == "en" else "DY9A332o69lIyb5Cox4v"
         gen = client.text_to_speech.convert(
             text=sentence,
             voice_id=voice_id,
-            model_id="eleven_turbo_v2_5",  # modelo más rápido de ElevenLabs
+            model_id="eleven_turbo_v2_5",
+            voice_settings={
+                "stability": 0.40,
+                "similarity_boost": 0.78,
+                "style": 0.35,
+                "use_speaker_boost": True,
+            },
         )
         return b"".join(gen)
     loop = asyncio.get_running_loop()
@@ -497,10 +547,9 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
 
             if eleven_api_key and user_usage["chars_used"] + response_len <= MAX_CHARS:
                 try:
-                    # Generar audio de todas las oraciones EN PARALELO
-                    tasks = [tts_elevenlabs_sentence(s, eleven_api_key, request.language) for s in sentences]
-                    audio_chunks = await asyncio.gather(*tasks)
-                    audio_data = b"".join(audio_chunks)
+                    # Sintetizar el turno completo en una sola llamada para mantener prosodia y respiración natural
+                    spoken_text = normalize_for_tts(ai_response, request.language or "es")
+                    audio_data = await tts_elevenlabs_sentence(spoken_text, eleven_api_key, request.language)
 
                     new_total = user_usage["chars_used"] + response_len
                     reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
@@ -531,23 +580,23 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
                     )
                 use_mock_tts = True
 
-        # Fallback edge_tts: también concurrente por oraciones
+        # Fallback edge_tts: síntesis continua con normalización fonética
         if use_mock_tts:
             await ensure_connected(http_request)
+            spoken_text = normalize_for_tts(ai_response, request.language or "es")
             try:
-                tasks = [tts_edge_sentence(s, request.language) for s in sentences]
-                audio_chunks = await asyncio.gather(*tasks)
-                audio_data = b"".join(audio_chunks)
-            except Exception as e:
-                print(f"Error con edge_tts paralelo: {e}")
-                # Último fallback: edge_tts sobre texto completo
                 import edge_tts
                 voice_name = "en-US-ChristopherNeural" if request.language == "en" else "es-CO-SalomeNeural"
-                communicate = edge_tts.Communicate(ai_response, voice_name, rate="+20%", volume="+5%")
+                communicate = edge_tts.Communicate(spoken_text, voice_name, rate="+12%", volume="+5%")
                 audio_data = b""
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
                         audio_data += chunk["data"]
+            except Exception as e:
+                print(f"Error con edge_tts continuo, intentando por oraciones: {e}")
+                tasks = [tts_edge_sentence(normalize_for_tts(s, request.language or "es"), request.language) for s in sentences]
+                audio_chunks = await asyncio.gather(*tasks)
+                audio_data = b"".join(audio_chunks)
 
         # AX Voice es exclusivamente conversacional (sin apertura automática de URLs)
         url_to_open = None

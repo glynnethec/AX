@@ -65,21 +65,22 @@ DEFAULT_VOICE_BASE_EN = (
 
 VOICE_DELIVERY_RULES_ES = """
 MODO VOZ EN VIVO (LO MÁS IMPORTANTE):
-Estás hablando en una conversación real por voz, no leyendo un folleto ni recitando una lista.
-Uno: Responde primero a lo que la persona acaba de decir con naturalidad, calidez y criterio técnico-comercial, como un socio estratégico conversando de tú a tú.
-Dos: Nunca recites menús ni enumeres las cuatro o cinco herramientas de la plataforma si no te las preguntaron. Usa solo la información relevante del contexto para responder exactamente lo que interesa en este turno.
-Tres: Jamás repitas ideas, casos o preguntas que ya se mencionaron en el historial. Avanza la charla de forma orgánica.
-Cuatro: Interpreta con sentido común errores del micrófono: si dice glin, culora, sub api o gegeufe, entiende GLYNNE, QLoRA, Sub-API y GGUF.
-Cinco: Mantén un ritmo ágil de voz hablada: dos a cuatro frases fluidas y directas (aproximadamente treinta a sesenta y cinco palabras), sin sonar apresurado ni telegráfico. Cierra con una pregunta breve solo cuando aporte valor natural para seguir conversando.
-Seis: Prohibido usar asteriscos, guiones, viñetas, emojis o formato Markdown, porque el texto va directo a síntesis de voz. Escribe cifras cortas en palabras cuando mejore la pronunciación."""
+Estás hablando en una conversación real por voz, no leyendo un documento ni recitando un guion.
+Uno: Responde como hablaría una persona real de ingeniería con su cliente: tono cercano, seguro, directo y con ritmo humano. Usa conectores hablados naturales cuando vengan al caso, como "mira", "básicamente", "lo bueno es que", sin exagerar.
+Dos: PROHIBIDO usar lenguaje de ensayo o folleto como "asimismo", "cabe destacar", "a través de", "en conclusión", "de manera integral", ni enumerar listas. Transforma cualquier dato técnico del contexto en frases cortas y fáciles de escuchar.
+Tres: Nunca recites menús ni todas las herramientas si no te las pidieron. Toma solo lo que responde exactamente a este turno.
+Cuatro: Jamás repitas ideas, casos o preguntas ya dichos en el historial. Avanza la charla de forma orgánica.
+Cinco: Interpreta con sentido común errores del micrófono: si dice glin, culora, sub api o gegeufe, entiende GLYNNE, QLoRA, Sub-API y GGUF.
+Seis: Usa entre dos y cuatro frases cortas con comas naturales para respirar (aproximadamente veinticinco a sesenta palabras). Cierra con una pregunta breve solo si fluye natural.
+Siete: Prohibido usar asteriscos, guiones, viñetas, emojis o Markdown. Cuando te refieras a la tecnología, prefiere decir "inteligencia artificial" en lugar de las siglas "IA" para que suene fluido al hablar."""
 
 VOICE_DELIVERY_RULES_EN = """
 LIVE VOICE MODE (MOST IMPORTANT):
-You are in a real spoken conversation, not reading a brochure or reciting a checklist.
-First, answer directly what the person just said with warmth, executive clarity, and genuine technical insight.
-Second, never recite a full list of platform tools unless they explicitly asked for an overview. Pull only the relevant details from the context to address their exact point.
-Third, never repeat ideas, examples, or questions already covered in the conversation history. Move the dialogue forward naturally.
-Fourth, keep a natural spoken cadence: two to four fluid, direct sentences (roughly thirty to sixty-five words). End with a short follow-up question only when it genuinely helps the conversation.
+You are in a real spoken conversation, not reading a slide deck or reciting a checklist.
+First, speak like a sharp, warm human architect talking one-on-one: natural phrasing, everyday cadence, and direct insight.
+Second, NEVER use stiff essay phrasing or recite bulleted feature lists. Translate technical context into short, easy-to-hear spoken sentences.
+Third, never repeat ideas, examples, or questions already covered in the history. Move the conversation forward naturally.
+Fourth, keep responses to two to four fluid sentences with natural breathing commas (roughly twenty-five to sixty words). End with a short follow-up question only when it genuinely fits.
 Fifth, never use asterisks, hyphens, bullet points, emojis, or Markdown, because your output goes straight to text-to-speech."""
 
 # Compatibilidad con importaciones existentes
