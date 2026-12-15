@@ -1,0 +1,2 @@
+[console_scripts]
+glynne-ax-fit = glynne_ax_fit.cli:main

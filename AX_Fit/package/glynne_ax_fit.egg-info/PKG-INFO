@@ -1,0 +1,29 @@
+Metadata-Version: 2.4
+Name: glynne-ax-fit
+Version: 0.1.0
+Summary: Hardware analyzer and local LLM recommender for GLYNNE Open-Weights Library
+License: MIT
+Requires-Python: >=3.9
+Description-Content-Type: text/markdown
+Requires-Dist: rich>=13.7.0
+Requires-Dist: psutil>=5.9.0
+Requires-Dist: requests>=2.31.0
+
+# glynne-ax-fit
+
+Analizador local de hardware y recomendador de modelos LLM open-weights para la biblioteca GLYNNE (`/Librarymodel`).
+
+## Instalación
+
+```bash
+pipx install https://ax-zyxe.onrender.com/api/fit/glynne-ax-fit.tar.gz
+```
+
+## Uso
+
+```bash
+glynne-ax-fit
+glynne-ax-fit recommend --use-case coding
+glynne-ax-fit search llama
+glynne-ax-fit doctor
+```

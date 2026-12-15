@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import sys
+import webbrowser
 from typing import List, Optional
 
 import requests
@@ -102,6 +103,25 @@ def _render_ai_narrative(hw: HardwareProfile, evals: List[ModelEvaluation]) -> N
     )
 
 
+LIBRARY_URL = "https://axglynne.com/Librarymodel"
+
+
+def _render_library_panel() -> None:
+    body = (
+        "Explora todos los repositorios, pesos cuantizados (.gguf) y descargas directas:\n\n"
+        f"  [bold cyan underline][link={LIBRARY_URL}]{LIBRARY_URL}[/link][/bold cyan underline]    "
+        f"[link={LIBRARY_URL}][bold black on cyan]  ↗ ABRIR LIBRARYMODEL  [/bold black on cyan][/link]\n\n"
+        "[dim]Haz Cmd+Click / Click en el botón o ejecuta:[/dim] [bold white]glynne-ax-fit open[/bold white]"
+    )
+    console.print(
+        Panel(
+            body,
+            title="[bold cyan]BIBLIOTECA OPEN-WEIGHTS GLYNNE[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+
+
 def _download_file(eval_item: ModelEvaluation, out_dir: str = ".") -> None:
     os.makedirs(out_dir, exist_ok=True)
     dest_path = os.path.join(out_dir, eval_item.filename)
@@ -162,7 +182,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     dl_p.add_argument("target", help="Nombre de archivo .gguf o parte del nombre del modelo")
     dl_p.add_argument("--out", default=".", help="Carpeta destino (por defecto directorio actual)")
 
+    sub.add_parser("open", help="Abrir https://axglynne.com/Librarymodel en el navegador")
+
     args = parser.parse_args(argv)
+
+    if args.command == "open":
+        console.print(f"[cyan]Abriendo:[/cyan] {LIBRARY_URL}")
+        webbrowser.open(LIBRARY_URL)
+        return 0
 
     hw = scan_hardware()
     catalog = _load_catalog(args.backend, args.offline)
@@ -223,6 +250,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     _render_hardware_panel(hw)
     _render_models_table(evals, limit=limit)
     _render_ai_narrative(hw, evals)
+    _render_library_panel()
     return 0
 
 
