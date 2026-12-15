@@ -22,6 +22,7 @@ from elevenlabs.client import ElevenLabs
 from AX_Chat.AX_Agent import run_ax_agent, stream_ax_agent
 from AX_Voice.AX_Voice_Agent import (
     run_ax_voice_agent,
+    stream_ax_voice_tokens,
     llm,
     fallback_llm as voice_fallback_llm,
     SYSTEM_PROMPT,
@@ -448,47 +449,37 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         if not langchain_msgs:
             raise HTTPException(status_code=400, detail="El historial está vacío.")
 
-        # ── 1. STREAMING DEL LLM ────────────────────────────────────────────
-        # Mantener hasta 14 mensajes (7 turnos) para preservar coherencia y evitar repeticiones
-        MAX_HISTORY = 14
-        recent_history = langchain_msgs[-MAX_HISTORY:] if len(langchain_msgs) > MAX_HISTORY else langchain_msgs
+        # ── 1. STREAMING DEL LLM (Nemotron + Contexto Dinámico + Fallback Groq) ──
         resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
-        prompt_to_use = build_voice_system_prompt(language=request.language or "es", user_name=resolved_name)
-        messages = [SystemMessage(content=prompt_to_use)] + recent_history
+        lang_code = request.language or "es"
 
-        # Acumular texto en oraciones completas mientras hace stream (con fallback automático)
-        full_text = ""
-        sentence_buffer = ""
-        sentences: List[str] = []
-
-        async def _stream_with_model(target_llm):
-            nonlocal full_text, sentence_buffer, sentences
+        def _collect_voice_sentences():
             full_text = ""
             sentence_buffer = ""
-            sentences = []
-            async for chunk in target_llm.astream(messages):
-                token = chunk.content
+            collected_sentences: List[str] = []
+
+            for token in stream_ax_voice_tokens(
+                langchain_msgs,
+                language=lang_code,
+                user_name=resolved_name,
+            ):
                 full_text += token
                 sentence_buffer += token
                 if re.search(r'[.!?…]\s*$', sentence_buffer) or '...' in sentence_buffer:
                     candidate = sentence_buffer.strip()
                     if len(candidate) > 3:
-                        sentences.append(candidate)
+                        collected_sentences.append(candidate)
                     sentence_buffer = ""
 
-        try:
-            await _stream_with_model(llm)
-        except Exception as stream_err:
-            print(f"[Voice Chat] Fallback a voice_fallback_llm por error en modelo primario: {stream_err}")
-            await _stream_with_model(voice_fallback_llm)
+            if sentence_buffer.strip() and len(sentence_buffer.strip()) > 3:
+                collected_sentences.append(sentence_buffer.strip())
 
-        # Añadir el buffer restante si no terminó en puntuación
-        if sentence_buffer.strip() and len(sentence_buffer.strip()) > 3:
-            sentences.append(sentence_buffer.strip())
+            ai_resp = full_text.strip()
+            if not collected_sentences:
+                collected_sentences = [ai_resp] if ai_resp else ["Entendido."]
+            return ai_resp, collected_sentences
 
-        ai_response = full_text.strip()
-        if not sentences:
-            sentences = [ai_response] if ai_response else ["Entendido."]
+        ai_response, sentences = await run_in_threadpool(_collect_voice_sentences)
 
         # Si el usuario ya salió de AX_voice, no se genera audio (ahorra cuota de ElevenLabs)
         await ensure_connected(http_request)
