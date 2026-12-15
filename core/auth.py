@@ -173,6 +173,21 @@ async def get_current_user(
     raise HTTPException(status_code=401, detail="Sesión no válida o expirada. Inicia sesión nuevamente.")
 
 
+async def get_optional_user(
+    authorization: Optional[str] = Header(None),
+    access_token: Optional[str] = Query(None, include_in_schema=False),
+) -> AuthUser:
+    """Dependencia FastAPI para rutas públicas: autentica si hay token válido o retorna ANONYMOUS."""
+    token = _extract_bearer(authorization) or access_token
+    if not token:
+        return ANONYMOUS
+    try:
+        user = await verify_token(token)
+        return user or ANONYMOUS
+    except HTTPException:
+        return ANONYMOUS
+
+
 def resolve_user_id(user: AuthUser, legacy_user_id: Optional[str] = None) -> str:
     """ID efectivo: el del token; solo en modo no estricto se acepta el legacy del cliente."""
     if user.is_authenticated:

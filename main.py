@@ -33,7 +33,7 @@ from AX_Voice.AX_Action_Agent import run_ax_action_agent_async
 from AX_Trainer.AX_Dataset_Generator import generate_dataset_with_groq, extract_text_from_file_bytes
 from AX_LibraryModel.AX_HuggingFace_Bridge import get_curated_open_weights_catalog, search_huggingface_models, get_huggingface_model_files, HF_RESOLVE_BASE
 from models_provider.router import router as models_provider_router
-from core.auth import AuthUser, get_current_user, resolve_user_id, sync_user_tts_metadata_bg
+from core.auth import AuthUser, get_current_user, get_optional_user, resolve_user_id, sync_user_tts_metadata_bg
 from core.rate_limit import check_rate_limit
 from core.jobs import training_jobs, get_modal_cmd, safe_user_id, user_model_dir, user_downloads_dir, MODAL_VOLUME, MODAL_APP_NAME, BASE_DIR
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
@@ -330,7 +330,7 @@ async def ensure_connected(http_request: Request):
 
 
 @app.post("/api/chat")
-async def process_chat(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_current_user)):
+async def process_chat(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_optional_user)):
     user_id = resolve_user_id(user, request.user_id)
     check_rate_limit(f"chat:{user_id}", limit=30, window_seconds=60)
     try:
@@ -356,7 +356,7 @@ async def process_chat(request: ChatRequest, http_request: Request, user: AuthUs
 
 
 @app.post("/api/chat/stream")
-async def process_chat_stream(request: ChatRequest, user: AuthUser = Depends(get_current_user)):
+async def process_chat_stream(request: ChatRequest, user: AuthUser = Depends(get_optional_user)):
     user_id = resolve_user_id(user, request.user_id)
     check_rate_limit(f"chat:{user_id}", limit=30, window_seconds=60)
 
@@ -395,7 +395,7 @@ async def process_chat_stream(request: ChatRequest, user: AuthUser = Depends(get
 async def transcribe_voice_audio(
     file: UploadFile = File(...),
     language: Optional[str] = Form("es"),
-    user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(get_optional_user),
 ):
     """
     Endpoint STT universal (especialmente para navegadores móviles iOS/Android donde Web Speech API
@@ -481,7 +481,7 @@ async def transcribe_voice_audio(
     return {"status": "success", "text": cleaned}
 
 @app.post("/api/voice_chat")
-async def process_voice_chat(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_current_user)):
+async def process_voice_chat(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_optional_user)):
     user_id = resolve_user_id(user, request.user_id)
     check_rate_limit(f"voice:{user_id}", limit=30, window_seconds=60)
     action_task = None
@@ -638,7 +638,7 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         raise HTTPException(status_code=500, detail=f"Error en el servidor: {str(e)}")
 
 @app.get("/api/tts_status")
-async def get_tts_status(user_id: Optional[str] = "default_user", user: AuthUser = Depends(get_current_user)):
+async def get_tts_status(user_id: Optional[str] = "default_user", user: AuthUser = Depends(get_optional_user)):
     user_id = resolve_user_id(user, user_id)
     user_usage = get_user_tts_usage(user_id, user=user)
     current_time = time.time()
