@@ -31,6 +31,7 @@ from AX_Voice.AX_Action_Agent import run_ax_action_agent_async
 from AX_Trainer.AX_Dataset_Generator import generate_dataset_with_groq, extract_text_from_file_bytes
 from AX_LibraryModel.AX_HuggingFace_Bridge import get_curated_open_weights_catalog, search_huggingface_models, get_huggingface_model_files, HF_RESOLVE_BASE
 from models_provider.router import router as models_provider_router
+from AX_Fit.router import router as ax_fit_router
 from core.auth import AuthUser, get_current_user, get_optional_user, resolve_user_id, sync_user_tts_metadata_bg
 from core.rate_limit import check_rate_limit
 from core.jobs import training_jobs, get_modal_cmd, safe_user_id, user_model_dir, user_downloads_dir, MODAL_VOLUME, MODAL_APP_NAME, BASE_DIR
@@ -94,6 +95,7 @@ async def root_health():
 
 # Integración del nuevo módulo Models Provider (build.nvidia.com Gateway)
 app.include_router(models_provider_router)
+app.include_router(ax_fit_router)
 
 
 class MessageModel(BaseModel):
