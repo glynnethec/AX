@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any, Union
 import os
 import json
+import threading
 import requests
 from .nvidia_provider import NVIDIAProviderEngine, get_available_models
 from core.auth import SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, verify_token
@@ -158,26 +159,45 @@ async def list_models():
         "data": formatted_data
     }
 
+_usage_lock = threading.Lock()
+
+
 def _record_token_usage(sub_key: Optional[Dict[str, Any]], tokens_used: int):
     """Actualiza de forma segura el conteo de tokens consumidos en Supabase."""
     if not isinstance(sub_key, dict) or not sub_key.get("id"):
         return
+    key_id = sub_key["id"]
+    delta = max(1, int(tokens_used))
+    auth_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    headers = {
+        "apikey": auth_key,
+        "Authorization": f"Bearer {auth_key}",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
     try:
-        current_used = sub_key.get("tokens_used") or 0
-        new_tokens = current_used + max(1, int(tokens_used))
-        patch_headers = {
-            "apikey": SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY}",
-            "Content-Type": "application/json",
-            "Prefer": "return=minimal"
-        }
-        requests.patch(
-            f"{SUPABASE_URL}/rest/v1/sub_api_keys?id=eq.{sub_key['id']}",
-            headers=patch_headers,
-            json={"tokens_used": new_tokens},
-            timeout=3
-        )
-        sub_key["tokens_used"] = new_tokens
+        with _usage_lock:
+            current_used = sub_key.get("tokens_used") or 0
+            try:
+                read_res = requests.get(
+                    f"{SUPABASE_URL}/rest/v1/sub_api_keys",
+                    params={"id": f"eq.{key_id}", "select": "tokens_used"},
+                    headers={"apikey": auth_key, "Authorization": f"Bearer {auth_key}"},
+                    timeout=3,
+                )
+                if read_res.status_code == 200 and read_res.json():
+                    current_used = read_res.json()[0].get("tokens_used") or 0
+            except Exception:
+                pass
+
+            new_tokens = current_used + delta
+            requests.patch(
+                f"{SUPABASE_URL}/rest/v1/sub_api_keys?id=eq.{key_id}",
+                headers=headers,
+                json={"tokens_used": new_tokens},
+                timeout=3,
+            )
+            sub_key["tokens_used"] = new_tokens
     except Exception as patch_err:
         print(f"[GLYNNE Gateway] Aviso: No se pudo actualizar conteo de tokens en Supabase: {patch_err}")
 

@@ -11,18 +11,17 @@ NVIDIA_NIM_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia
 
 # Mapeo de IDs públicos de GLYNNE a los nombres exactos de modelos activos en build.nvidia.com
 DEFAULT_MODEL_MAP: Dict[str, str] = {
-    # Modelo insignia verificado y activo en la cuenta NVIDIA
     "llama-3.2-90b-vision": "meta/llama-3.2-90b-vision-instruct",
-    "llama-3.2-11b-vision": "meta/llama-3.2-90b-vision-instruct",
-    "mistral-nemo-12b": "meta/llama-3.2-90b-vision-instruct",
-    "llama-3.3-70b": "meta/llama-3.2-90b-vision-instruct",
-    "llama-3.1-8b": "meta/llama-3.2-90b-vision-instruct",
-    "llama-3.1-70b": "meta/llama-3.2-90b-vision-instruct",
-    "nvidia-nemotron-70b": "meta/llama-3.2-90b-vision-instruct",
-    "deepseek-r1": "meta/llama-3.2-90b-vision-instruct",
-    "deepseek-v3": "meta/llama-3.2-90b-vision-instruct",
-    "qwen-2.5-coder-32b": "meta/llama-3.2-90b-vision-instruct",
-    "phi-3.5-moe": "meta/llama-3.2-90b-vision-instruct",
+    "llama-3.2-11b-vision": "meta/llama-3.2-11b-vision-instruct",
+    "mistral-nemo-12b": "nv-mistralai/mistral-nemo-12b-instruct",
+    "llama-3.3-70b": "meta/llama-3.3-70b-instruct",
+    "llama-3.1-8b": "meta/llama-3.1-8b-instruct",
+    "llama-3.1-70b": "meta/llama-3.1-70b-instruct",
+    "nvidia-nemotron-70b": "nvidia/llama-3.1-nemotron-70b-instruct",
+    "deepseek-r1": "deepseek-ai/deepseek-r1",
+    "deepseek-v3": "deepseek-ai/deepseek-v3",
+    "qwen-2.5-coder-32b": "qwen/qwen2.5-coder-32b-instruct",
+    "phi-3.5-moe": "microsoft/phi-3.5-moe-instruct",
 }
 
 
