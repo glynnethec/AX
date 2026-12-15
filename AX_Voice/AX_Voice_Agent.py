@@ -248,15 +248,8 @@ def stream_ax_voice_tokens(
     language: str = "es",
     user_name: Optional[str] = None,
 ) -> Generator[str, None, None]:
-    """Stream unificado: Nemotron primario -> Groq primario -> Groq fallback."""
+    """Stream ultra-rápido para voz: Groq primario -> Groq fallback (sin bloqueos de latencia)."""
     messages = prepare_voice_messages(history, language=language, user_name=user_name)
-
-    if NVIDIA_AX_CHAT_API_KEY:
-        try:
-            yield from _stream_nvidia_nemotron_voice(messages)
-            return
-        except Exception as nvidia_err:
-            print(f"[AX Voice] Fallback a Groq por error en Nemotron: {nvidia_err}")
 
     try:
         for chunk in llm.stream(messages):
