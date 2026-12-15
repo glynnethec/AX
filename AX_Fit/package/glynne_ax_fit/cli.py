@@ -59,30 +59,49 @@ def _render_hardware_panel(hw: HardwareProfile) -> None:
     console.print(Panel(body, title=f"[bold white]GLYNNE AX-FIT v{__version__} · INSPECTOR DE HARDWARE[/bold white]", border_style="cyan"))
 
 
-def _render_models_table(evals: List[ModelEvaluation], limit: int = 12) -> None:
+def _mem_pct_style(pct: float, run_mode: str) -> str:
+    if run_mode == "OOM" or pct > 100.0:
+        return f"[bold red]{pct:.0f}%[/bold red]"
+    if pct <= 70.0:
+        return f"[bold green]{pct:.0f}%[/bold green]"
+    return f"[bold yellow]{pct:.0f}%[/bold yellow]"
+
+
+def _render_models_table(evals: List[ModelEvaluation], limit: int = 50) -> None:
+    total_count = len(evals)
+    opt_count = sum(1 for e in evals if e.fit_status == "ÓPTIMO")
+    adj_count = sum(1 for e in evals if e.fit_status in ("AJUSTADO", "LENTO"))
+    oom_count = sum(1 for e in evals if e.run_mode == "OOM")
+
     table = Table(
-        title="Modelos GLYNNE Library evaluados para tu máquina",
+        title=(
+            f"Evaluación Open-Weights ({total_count} modelos analizados · "
+            f"[green]{opt_count} Óptimos[/green] · [yellow]{adj_count} Ajustados[/yellow] · [red]{oom_count} No caben[/red])"
+        ),
         box=box.ROUNDED,
         header_style="bold cyan",
         show_lines=False,
     )
-    table.add_column("Modelo", style="bold white", max_width=28)
-    table.add_column("Mejor .gguf", style="magenta")
-    table.add_column("Peso", justify="right")
-    table.add_column("Modo", justify="center")
-    table.add_column("Ctx", justify="right")
-    table.add_column("Est. tok/s", justify="right")
-    table.add_column("Score", justify="right")
-    table.add_column("Estado", justify="center")
+    table.add_column("Modelo", style="bold white", max_width=24)
+    table.add_column("Cuant.", style="magenta", no_wrap=True)
+    table.add_column("Peso", justify="right", no_wrap=True)
+    table.add_column("Mem%", justify="right", no_wrap=True)
+    table.add_column("Modo", justify="center", no_wrap=True)
+    table.add_column("Ctx", justify="right", no_wrap=True)
+    table.add_column("tok/s", justify="right", no_wrap=True)
+    table.add_column("Score", justify="right", no_wrap=True)
+    table.add_column("Estado", justify="center", no_wrap=True)
 
     for ev in evals[:limit]:
         tok_str = f"{ev.est_tok_s:.1f}" if ev.est_tok_s > 0 else "-"
-        score_str = f"{ev.total_score:.0f}/100" if ev.total_score > 0 else "-"
+        score_str = f"{ev.total_score:.0f}" if ev.total_score > 0 else "-"
+        mode_short = "Híbrido" if "Híbrido" in ev.run_mode else ev.run_mode
         table.add_row(
             ev.name,
             ev.best_quant,
-            f"{ev.file_size_gb:.2f} GB",
-            ev.run_mode,
+            f"{ev.file_size_gb:.1f}G",
+            _mem_pct_style(ev.mem_usage_pct, ev.run_mode),
+            mode_short,
             f"{ev.context_tokens // 1024}K" if ev.context_tokens >= 1024 else str(ev.context_tokens),
             tok_str,
             score_str,
@@ -99,6 +118,13 @@ def _render_ai_narrative(hw: HardwareProfile, evals: List[ModelEvaluation]) -> N
             Markdown(md_text),
             title="[bold green]DIAGNÓSTICO INTELIGENTE GLYNNE[/bold green]",
             border_style="green",
+        )
+    )
+    console.print(
+        Panel(
+            Markdown(narrative["ecosystem_advisory"]),
+            title="[bold magenta]ECOSISTEMA GLYNNE · API GRATUITA & REENTRENAMIENTO QLORA[/bold magenta]",
+            border_style="magenta",
         )
     )
 
@@ -171,7 +197,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rec_p = sub.add_parser("recommend", help="Recomendar modelos según caso de uso")
     rec_p.add_argument("--use-case", default="all", choices=["all", "coding", "reasoning", "chat"])
     rec_p.add_argument("--context", type=int, default=8192)
-    rec_p.add_argument("--limit", type=int, default=12)
+    rec_p.add_argument("--limit", type=int, default=50)
 
     sub.add_parser("doctor", help="Mostrar diagnóstico detallado de hardware y runtimes")
 
@@ -222,7 +248,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     use_case = getattr(args, "use_case", "all")
     context = getattr(args, "context", 8192)
-    limit = getattr(args, "limit", 12)
+    limit = getattr(args, "limit", 50)
     evals = evaluate_catalog(hw, catalog=catalog, backend_url=args.backend, use_case_filter=use_case, target_context=context)
 
     if args.command == "download":
