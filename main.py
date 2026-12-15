@@ -22,7 +22,6 @@ from elevenlabs.client import ElevenLabs
 from AX_Chat.AX_Agent import run_ax_agent, stream_ax_agent
 from AX_Voice.AX_Voice_Agent import (
     run_ax_voice_agent,
-    stream_ax_voice_tokens,
     llm,
     fallback_llm as voice_fallback_llm,
     SYSTEM_PROMPT,
@@ -255,65 +254,15 @@ async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
             audio_data += chunk["data"]
     return audio_data
 
-def normalize_for_tts(text: str, language: str = "es") -> str:
-    """Limpia Markdown y adapta siglas/marcas para pronunciación natural en TTS."""
-    if not text:
-        return ""
-    cleaned = re.sub(r"[*_`#>]+", " ", text)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-
-    lang = "en" if (language or "").lower().startswith("en") else "es"
-    if lang == "es":
-        replacements = [
-            (r"\bAX[\s\-]?GLYNNE\b", "Áx Glain"),
-            (r"\bGLYNNE\b", "Glain"),
-            (r"\bSERVEX\b", "Sérvex"),
-            (r"\bNVIDIA\b", "Envidia"),
-            (r"\bAX\b", "Áx"),
-            (r"\bIA\b", "inteligencia artificial"),
-            (r"\bAI\b", "inteligencia artificial"),
-            (r"\bQLoRA\b", "Cu Lora"),
-            (r"\bGGUF\b", "ge ge u efe"),
-            (r"\bMCP\b", "eme ce pe"),
-            (r"\bLLMs?\b", "modelos de lenguaje"),
-            (r"\bXML\b", "equis eme ele"),
-            (r"\bSSO\b", "ese ese o"),
-            (r"\bDeepSeek\b", "Dip Sik"),
-            (r"\bQwen\b", "Cuen"),
-            (r"\bNemotron\b", "Némotron"),
-            (r"\bfine[\s\-]?tuning\b", "fain tiuning"),
-            (r"\bopen[\s\-]?weights\b", "oupen ueits"),
-            (r"\bstreaming\b", "striming"),
-            (r"\bpipeline\b", "paiplain"),
-            (r"\bharness\b", "jarnes"),
-            (r"\bcopilot\b", "copáilot"),
-        ]
-    else:
-        replacements = [
-            (r"\bAX[\s\-]?GLYNNE\b", "Ax Glain"),
-            (r"\bGLYNNE\b", "Glain"),
-        ]
-
-    for pattern, repl in replacements:
-        cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
 async def tts_elevenlabs_sentence(sentence: str, api_key: str, language: str = "es") -> bytes:
-    """Genera audio expresivo y continuo con ElevenLabs (en executor para no bloquear)."""
+    """Genera audio para una sola oración con ElevenLabs (en executor para no bloquear)."""
     def _sync():
         client = ElevenLabs(api_key=api_key)
         voice_id = "ut2XM2wJyIZLTtW6lFzZ" if language == "en" else "DY9A332o69lIyb5Cox4v"
         gen = client.text_to_speech.convert(
             text=sentence,
             voice_id=voice_id,
-            model_id="eleven_turbo_v2_5",
-            voice_settings={
-                "stability": 0.40,
-                "similarity_boost": 0.78,
-                "style": 0.35,
-                "use_speaker_boost": True,
-            },
+            model_id="eleven_turbo_v2_5",  # modelo más rápido de ElevenLabs
         )
         return b"".join(gen)
     loop = asyncio.get_running_loop()
@@ -412,54 +361,21 @@ async def transcribe_voice_audio(
     if not audio_bytes or len(audio_bytes) < 400:
         return {"status": "success", "text": ""}
 
-    # Detectar formato real por magic bytes antes de confiar en la extensión
-    if audio_bytes.startswith(b"\x1a\x45\xdf\xa3"):
-        safe_filename = "voice.webm"
-    elif b"ftyp" in audio_bytes[:16]:
-        safe_filename = "voice.mp4"
-    elif audio_bytes.startswith(b"OggS"):
-        safe_filename = "voice.ogg"
-    elif audio_bytes.startswith(b"RIFF"):
-        safe_filename = "voice.wav"
+    raw_name = (file.filename or "voice.webm").lower()
+    if any(raw_name.endswith(ext) for ext in (".webm", ".mp4", ".m4a", ".ogg", ".wav", ".mp3", ".mpeg")):
+        safe_filename = raw_name
     else:
-        raw_name = (file.filename or "voice.webm").lower()
-        if any(raw_name.endswith(ext) for ext in (".webm", ".mp4", ".m4a", ".ogg", ".wav", ".mp3", ".mpeg")):
-            safe_filename = raw_name
+        ctype = (file.content_type or "").lower()
+        if "mp4" in ctype or "m4a" in ctype or "aac" in ctype:
+            safe_filename = "voice.m4a"
+        elif "ogg" in ctype:
+            safe_filename = "voice.ogg"
+        elif "wav" in ctype:
+            safe_filename = "voice.wav"
         else:
-            ctype = (file.content_type or "").lower()
-            if "mp4" in ctype:
-                safe_filename = "voice.mp4"
-            elif "m4a" in ctype or "aac" in ctype:
-                safe_filename = "voice.m4a"
-            elif "ogg" in ctype:
-                safe_filename = "voice.ogg"
-            elif "wav" in ctype:
-                safe_filename = "voice.wav"
-            else:
-                safe_filename = "voice.webm"
+            safe_filename = "voice.webm"
 
     lang_code = "en" if (language or "").lower().startswith("en") else "es"
-
-    def _transcode_to_wav(raw: bytes, src_name: str) -> Optional[bytes]:
-        import shutil
-        ffmpeg_bin = shutil.which("ffmpeg")
-        if not ffmpeg_bin:
-            return None
-        ext = os.path.splitext(src_name)[1] or ".bin"
-        with tempfile.NamedTemporaryFile(suffix=ext, delete=True) as src_f, tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as dst_f:
-            src_f.write(raw)
-            src_f.flush()
-            proc = subprocess.run(
-                [ffmpeg_bin, "-y", "-i", src_f.name, "-ar", "16000", "-ac", "1", "-f", "wav", dst_f.name],
-                capture_output=True,
-                timeout=10,
-            )
-            if proc.returncode == 0:
-                dst_f.seek(0)
-                data = dst_f.read()
-                if len(data) > 44:
-                    return data
-        return None
 
     def _run_whisper() -> str:
         from groq import Groq
@@ -474,27 +390,15 @@ async def transcribe_voice_audio(
             )
             return getattr(resp, "text", "") or ""
         except Exception as e:
-            print(f"[Voice STT] Fallback por error en turbo ({safe_filename}, {len(audio_bytes)}B): {e}")
-            wav_bytes = _transcode_to_wav(audio_bytes, safe_filename)
-            target_file = ("voice.wav", wav_bytes) if wav_bytes else (safe_filename, audio_bytes)
-            try:
-                resp = client.audio.transcriptions.create(
-                    file=target_file,
-                    model="whisper-large-v3-turbo",
-                    language=lang_code,
-                    temperature=0.0,
-                    response_format="json",
-                )
-                return getattr(resp, "text", "") or ""
-            except Exception:
-                resp = client.audio.transcriptions.create(
-                    file=target_file,
-                    model="whisper-large-v3",
-                    language=lang_code,
-                    temperature=0.0,
-                    response_format="json",
-                )
-                return getattr(resp, "text", "") or ""
+            print(f"[Voice STT] Fallback a whisper-large-v3 por error en turbo: {e}")
+            resp = client.audio.transcriptions.create(
+                file=(safe_filename, audio_bytes),
+                model="whisper-large-v3",
+                language=lang_code,
+                temperature=0.0,
+                response_format="json",
+            )
+            return getattr(resp, "text", "") or ""
 
     try:
         raw_text = await run_in_threadpool(_run_whisper)
@@ -544,40 +448,47 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         if not langchain_msgs:
             raise HTTPException(status_code=400, detail="El historial está vacío.")
 
-        # ── 1. STREAMING DEL LLM (Nemotron + Contexto Dinámico + Fallback Groq) ──
+        # ── 1. STREAMING DEL LLM ────────────────────────────────────────────
+        # Mantener hasta 14 mensajes (7 turnos) para preservar coherencia y evitar repeticiones
+        MAX_HISTORY = 14
+        recent_history = langchain_msgs[-MAX_HISTORY:] if len(langchain_msgs) > MAX_HISTORY else langchain_msgs
         resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
-        lang_code = request.language or "es"
-        t_voice_start = time.monotonic()
-        print(f"[Voice Chat] Start user={safe_user_id(user_id)[:12]} lang={lang_code} msgs={len(langchain_msgs)}")
+        prompt_to_use = build_voice_system_prompt(language=request.language or "es", user_name=resolved_name)
+        messages = [SystemMessage(content=prompt_to_use)] + recent_history
 
-        def _collect_voice_sentences():
+        # Acumular texto en oraciones completas mientras hace stream (con fallback automático)
+        full_text = ""
+        sentence_buffer = ""
+        sentences: List[str] = []
+
+        async def _stream_with_model(target_llm):
+            nonlocal full_text, sentence_buffer, sentences
             full_text = ""
             sentence_buffer = ""
-            collected_sentences: List[str] = []
-
-            for token in stream_ax_voice_tokens(
-                langchain_msgs,
-                language=lang_code,
-                user_name=resolved_name,
-            ):
+            sentences = []
+            async for chunk in target_llm.astream(messages):
+                token = chunk.content
                 full_text += token
                 sentence_buffer += token
                 if re.search(r'[.!?…]\s*$', sentence_buffer) or '...' in sentence_buffer:
                     candidate = sentence_buffer.strip()
                     if len(candidate) > 3:
-                        collected_sentences.append(candidate)
+                        sentences.append(candidate)
                     sentence_buffer = ""
 
-            if sentence_buffer.strip() and len(sentence_buffer.strip()) > 3:
-                collected_sentences.append(sentence_buffer.strip())
+        try:
+            await _stream_with_model(llm)
+        except Exception as stream_err:
+            print(f"[Voice Chat] Fallback a voice_fallback_llm por error en modelo primario: {stream_err}")
+            await _stream_with_model(voice_fallback_llm)
 
-            ai_resp = full_text.strip()
-            if not collected_sentences:
-                collected_sentences = [ai_resp] if ai_resp else ["Entendido."]
-            return ai_resp, collected_sentences
+        # Añadir el buffer restante si no terminó en puntuación
+        if sentence_buffer.strip() and len(sentence_buffer.strip()) > 3:
+            sentences.append(sentence_buffer.strip())
 
-        ai_response, sentences = await run_in_threadpool(_collect_voice_sentences)
-        print(f"[Voice Chat] LLM done in {time.monotonic() - t_voice_start:.2f}s len={len(ai_response)}")
+        ai_response = full_text.strip()
+        if not sentences:
+            sentences = [ai_response] if ai_response else ["Entendido."]
 
         # Si el usuario ya salió de AX_voice, no se genera audio (ahorra cuota de ElevenLabs)
         await ensure_connected(http_request)
@@ -595,9 +506,10 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
 
             if eleven_api_key and user_usage["chars_used"] + response_len <= MAX_CHARS:
                 try:
-                    # Sintetizar el turno completo en una sola llamada para mantener prosodia y respiración natural
-                    spoken_text = normalize_for_tts(ai_response, request.language or "es")
-                    audio_data = await tts_elevenlabs_sentence(spoken_text, eleven_api_key, request.language)
+                    # Generar audio de todas las oraciones EN PARALELO
+                    tasks = [tts_elevenlabs_sentence(s, eleven_api_key, request.language) for s in sentences]
+                    audio_chunks = await asyncio.gather(*tasks)
+                    audio_data = b"".join(audio_chunks)
 
                     new_total = user_usage["chars_used"] + response_len
                     reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
@@ -628,23 +540,23 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
                     )
                 use_mock_tts = True
 
-        # Fallback edge_tts: síntesis continua con normalización fonética
+        # Fallback edge_tts: también concurrente por oraciones
         if use_mock_tts:
             await ensure_connected(http_request)
-            spoken_text = normalize_for_tts(ai_response, request.language or "es")
             try:
+                tasks = [tts_edge_sentence(s, request.language) for s in sentences]
+                audio_chunks = await asyncio.gather(*tasks)
+                audio_data = b"".join(audio_chunks)
+            except Exception as e:
+                print(f"Error con edge_tts paralelo: {e}")
+                # Último fallback: edge_tts sobre texto completo
                 import edge_tts
                 voice_name = "en-US-ChristopherNeural" if request.language == "en" else "es-CO-SalomeNeural"
-                communicate = edge_tts.Communicate(spoken_text, voice_name, rate="+12%", volume="+5%")
+                communicate = edge_tts.Communicate(ai_response, voice_name, rate="+20%", volume="+5%")
                 audio_data = b""
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
                         audio_data += chunk["data"]
-            except Exception as e:
-                print(f"Error con edge_tts continuo, intentando por oraciones: {e}")
-                tasks = [tts_edge_sentence(normalize_for_tts(s, request.language or "es"), request.language) for s in sentences]
-                audio_chunks = await asyncio.gather(*tasks)
-                audio_data = b"".join(audio_chunks)
 
         # AX Voice es exclusivamente conversacional (sin apertura automática de URLs)
         url_to_open = None
@@ -652,7 +564,6 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         # ── 3. RESPUESTA ─────────────────────────────────────────────────────
         audio_base64 = base64.b64encode(audio_data).decode("utf-8")
         used_engine = "edge" if use_mock_tts else "elevenlabs"
-        print(f"[Voice Chat] TTS done engine={used_engine} audio_bytes={len(audio_data)} total={time.monotonic() - t_voice_start:.2f}s")
 
         user_usage = get_user_tts_usage(user_id, user=user)
         current_time = time.time()
@@ -685,181 +596,6 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         if action_task and not action_task.done():
             action_task.cancel()
         raise HTTPException(status_code=500, detail=f"Error en el servidor: {str(e)}")
-
-
-@app.post("/api/voice_chat/stream")
-async def process_voice_chat_stream(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_optional_user)):
-    """
-    Pipeline de voz en streaming oración-por-oración (NDJSON):
-    Empieza a reproducir la primera oración (~1.2s) mientras el LLM y el TTS generan el resto.
-    """
-    user_id = resolve_user_id(user, request.user_id)
-    check_rate_limit(f"voice:{user_id}", limit=30, window_seconds=60)
-
-    langchain_msgs = []
-    for msg in request.messages:
-        role = msg.role.lower()
-        if role == "user":
-            langchain_msgs.append(HumanMessage(content=msg.content))
-        elif role in ["ai", "assistant"]:
-            langchain_msgs.append(AIMessage(content=msg.content))
-
-    if not langchain_msgs:
-        raise HTTPException(status_code=400, detail="El historial está vacío.")
-
-    resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
-    lang_code = request.language or "es"
-
-    user_usage = get_user_tts_usage(user_id, user=user)
-    is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
-    eleven_api_key = os.getenv("ELEVENLABS_API_KEY")
-    use_mock_tts = bool(request.use_mock_tts) or is_quota_locked or not eleven_api_key
-
-    async def event_generator():
-        t_start = time.monotonic()
-        loop = asyncio.get_running_loop()
-        sentence_queue: asyncio.Queue = asyncio.Queue()
-        full_text_parts: List[str] = []
-        stop_flag = threading.Event()
-
-        def _producer():
-            sentence_buffer = ""
-            idx = 0
-            try:
-                for token in stream_ax_voice_tokens(
-                    langchain_msgs,
-                    language=lang_code,
-                    user_name=resolved_name,
-                ):
-                    if stop_flag.is_set():
-                        break
-                    full_text_parts.append(token)
-                    sentence_buffer += token
-
-                    should_flush = bool(re.search(r'[.!?…]\s*$', sentence_buffer) or '...' in sentence_buffer)
-                    if not should_flush and len(sentence_buffer) >= 140 and re.search(r'[,;:]\s*$', sentence_buffer):
-                        should_flush = True
-
-                    if should_flush:
-                        candidate = sentence_buffer.strip()
-                        if len(candidate) > 2:
-                            loop.call_soon_threadsafe(sentence_queue.put_nowait, ("sentence", idx, candidate))
-                            idx += 1
-                        sentence_buffer = ""
-
-                if not stop_flag.is_set() and sentence_buffer.strip() and len(sentence_buffer.strip()) > 2:
-                    loop.call_soon_threadsafe(sentence_queue.put_nowait, ("sentence", idx, sentence_buffer.strip()))
-                    idx += 1
-            except Exception as prod_err:
-                loop.call_soon_threadsafe(sentence_queue.put_nowait, ("error", str(prod_err), ""))
-            finally:
-                loop.call_soon_threadsafe(sentence_queue.put_nowait, ("eof", idx, ""))
-
-        producer_task = loop.run_in_executor(None, _producer)
-        nonlocal use_mock_tts, user_usage
-        chars_consumed_this_turn = 0
-        chunk_count = 0
-
-        initial_engine = "edge" if use_mock_tts else "elevenlabs"
-        yield json.dumps({"type": "meta", "used_engine": initial_engine}) + "\n"
-
-        try:
-            while True:
-                if await http_request.is_disconnected():
-                    stop_flag.set()
-                    break
-
-                kind, val1, val2 = await sentence_queue.get()
-                if kind == "eof":
-                    break
-                if kind == "error":
-                    yield json.dumps({"type": "error", "detail": str(val1)}) + "\n"
-                    return
-
-                sent_idx = int(val1)
-                sentence_text = str(val2)
-                spoken_sentence = normalize_for_tts(sentence_text, lang_code)
-                if not spoken_sentence:
-                    continue
-
-                if await http_request.is_disconnected():
-                    stop_flag.set()
-                    break
-
-                audio_bytes = b""
-                if not use_mock_tts and eleven_api_key:
-                    projected = user_usage["chars_used"] + chars_consumed_this_turn + len(sentence_text)
-                    if projected <= MAX_CHARS:
-                        try:
-                            audio_bytes = await tts_elevenlabs_sentence(spoken_sentence, eleven_api_key, lang_code)
-                            chars_consumed_this_turn += len(sentence_text)
-                        except Exception as el_err:
-                            print(f"[Voice Stream] Fallback a edge_tts: {el_err}")
-                            use_mock_tts = True
-                    else:
-                        use_mock_tts = True
-
-                if use_mock_tts or not audio_bytes:
-                    try:
-                        audio_bytes = await tts_edge_sentence(spoken_sentence, lang_code)
-                    except Exception as edge_err:
-                        print(f"[Voice Stream] Error edge_tts: {edge_err}")
-                        audio_bytes = b""
-
-                chunk_count += 1
-                yield json.dumps({
-                    "type": "audio_chunk",
-                    "index": sent_idx,
-                    "text": sentence_text,
-                    "audio_base64": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else "",
-                }) + "\n"
-
-            await producer_task
-
-            if chars_consumed_this_turn > 0:
-                new_total = user_usage["chars_used"] + chars_consumed_this_turn
-                reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
-                user_usage = update_user_tts_usage(
-                    user_id,
-                    new_total,
-                    user_usage["start_time"],
-                    exhausted=reached_limit,
-                    reset_at=(time.time() + RESET_SECONDS) if reached_limit else user_usage.get("reset_at"),
-                    user=user,
-                )
-
-            user_usage = get_user_tts_usage(user_id, user=user)
-            current_time = time.time()
-            reset_at = float(user_usage.get("reset_at") or (user_usage["start_time"] + RESET_SECONDS))
-            hours_until_reset = round(max(0.0, reset_at - current_time) / 3600.0, 1)
-            available_chars = 0 if user_usage.get("exhausted") else max(0, MAX_CHARS - user_usage["chars_used"])
-            used_engine = "edge" if use_mock_tts else "elevenlabs"
-            full_reply = "".join(full_text_parts).strip()
-
-            print(f"[Voice Stream] Done user={safe_user_id(user_id)[:12]} engine={used_engine} chunks={chunk_count} total={time.monotonic() - t_start:.2f}s")
-            yield json.dumps({
-                "type": "done",
-                "reply": full_reply,
-                "used_engine": used_engine,
-                "chars_used": user_usage["chars_used"],
-                "max_chars": MAX_CHARS,
-                "available_chars": available_chars,
-                "hours_until_reset": hours_until_reset,
-                "reset_at": reset_at,
-                "exhausted": bool(user_usage.get("exhausted")),
-            }) + "\n"
-        finally:
-            stop_flag.set()
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="application/x-ndjson",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
 
 @app.get("/api/tts_status")
 async def get_tts_status(user_id: Optional[str] = "default_user", user: AuthUser = Depends(get_optional_user)):
