@@ -24,9 +24,8 @@ from AX_Voice.AX_Voice_Agent import (
     run_ax_voice_agent,
     llm,
     fallback_llm as voice_fallback_llm,
-    SYSTEM_PROMPT,
-    SYSTEM_PROMPT_EN,
     build_voice_system_prompt,
+    prepare_voice_messages,
 )
 from AX_Voice.AX_Action_Agent import run_ax_action_agent_async
 from AX_Trainer.AX_Dataset_Generator import generate_dataset_with_groq, extract_text_from_file_bytes
@@ -238,16 +237,22 @@ def update_user_tts_usage(
     sync_user_tts_metadata_bg(user, record)
     return record
 
+def clean_text_for_tts(text: str) -> str:
+    """Limpia cualquier resto de Markdown o símbolos que suenen robóticos al leerse en voz alta."""
+    cleaned = re.sub(r"[*_`#>~]+", "", text or "")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned.strip()
+
 def split_into_sentences(text: str) -> List[str]:
     """Divide el texto en oraciones naturales para TTS."""
     parts = re.split(r'(?<=[.!?…])\s+|(?<=\.\.\.)\s*', text)
     return [p.strip() for p in parts if p.strip()]
 
 async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
-    """Genera audio para una sola oración con edge_tts."""
+    """Genera audio natural con edge_tts sin aceleración artificial."""
     import edge_tts
     voice_name = "en-US-ChristopherNeural" if language == "en" else "es-CO-SalomeNeural"
-    communicate = edge_tts.Communicate(sentence, voice_name, rate="+20%", volume="+5%")
+    communicate = edge_tts.Communicate(sentence, voice_name, rate="+6%", volume="+0%")
     audio_data = b""
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -255,14 +260,14 @@ async def tts_edge_sentence(sentence: str, language: str = "es") -> bytes:
     return audio_data
 
 async def tts_elevenlabs_sentence(sentence: str, api_key: str, language: str = "es") -> bytes:
-    """Genera audio para una sola oración con ElevenLabs (en executor para no bloquear)."""
+    """Genera audio con ElevenLabs preservando prosodia continua (en executor para no bloquear)."""
     def _sync():
         client = ElevenLabs(api_key=api_key)
         voice_id = "ut2XM2wJyIZLTtW6lFzZ" if language == "en" else "DY9A332o69lIyb5Cox4v"
         gen = client.text_to_speech.convert(
             text=sentence,
             voice_id=voice_id,
-            model_id="eleven_turbo_v2_5",  # modelo más rápido de ElevenLabs
+            model_id="eleven_turbo_v2_5",
         )
         return b"".join(gen)
     loop = asyncio.get_running_loop()
@@ -448,33 +453,24 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         if not langchain_msgs:
             raise HTTPException(status_code=400, detail="El historial está vacío.")
 
-        # ── 1. STREAMING DEL LLM ────────────────────────────────────────────
-        # Mantener hasta 14 mensajes (7 turnos) para preservar coherencia y evitar repeticiones
-        MAX_HISTORY = 14
-        recent_history = langchain_msgs[-MAX_HISTORY:] if len(langchain_msgs) > MAX_HISTORY else langchain_msgs
+        # ── 1. CONTEXTO MODULAR (.md) + STREAMING DEL LLM ──────────────────
         resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
-        prompt_to_use = build_voice_system_prompt(language=request.language or "es", user_name=resolved_name)
-        messages = [SystemMessage(content=prompt_to_use)] + recent_history
+        messages = await run_in_threadpool(
+            prepare_voice_messages,
+            langchain_msgs,
+            request.language or "es",
+            resolved_name,
+        )
 
-        # Acumular texto en oraciones completas mientras hace stream (con fallback automático)
+        # Acumular respuesta completa con fallback automático
         full_text = ""
-        sentence_buffer = ""
-        sentences: List[str] = []
 
         async def _stream_with_model(target_llm):
-            nonlocal full_text, sentence_buffer, sentences
+            nonlocal full_text
             full_text = ""
-            sentence_buffer = ""
-            sentences = []
             async for chunk in target_llm.astream(messages):
-                token = chunk.content
-                full_text += token
-                sentence_buffer += token
-                if re.search(r'[.!?…]\s*$', sentence_buffer) or '...' in sentence_buffer:
-                    candidate = sentence_buffer.strip()
-                    if len(candidate) > 3:
-                        sentences.append(candidate)
-                    sentence_buffer = ""
+                if chunk.content:
+                    full_text += chunk.content
 
         try:
             await _stream_with_model(llm)
@@ -482,21 +478,14 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
             print(f"[Voice Chat] Fallback a voice_fallback_llm por error en modelo primario: {stream_err}")
             await _stream_with_model(voice_fallback_llm)
 
-        # Añadir el buffer restante si no terminó en puntuación
-        if sentence_buffer.strip() and len(sentence_buffer.strip()) > 3:
-            sentences.append(sentence_buffer.strip())
-
-        ai_response = full_text.strip()
-        if not sentences:
-            sentences = [ai_response] if ai_response else ["Entendido."]
+        ai_response = clean_text_for_tts(full_text) or ("Understood." if request.language == "en" else "Entendido.")
 
         # Si el usuario ya salió de AX_voice, no se genera audio (ahorra cuota de ElevenLabs)
         await ensure_connected(http_request)
 
-        # ── 2. TTS CONCURRENTE POR ORACIÓN (PER USER) ──────────────────────
+        # ── 2. TTS CON PROSODIA CONTINUA (SIN CORTES POR ORACIÓN) ───────────
         user_usage = get_user_tts_usage(user_id, user=user)
         is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
-        # Si la cuenta ya agotó sus 7000 caracteres, el servidor fuerza Edge TTS durante las 48h sin importar lo que envíe el cliente
         use_mock_tts = bool(request.use_mock_tts) or is_quota_locked
         audio_data = b""
 
@@ -506,10 +495,8 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
 
             if eleven_api_key and user_usage["chars_used"] + response_len <= MAX_CHARS:
                 try:
-                    # Generar audio de todas las oraciones EN PARALELO
-                    tasks = [tts_elevenlabs_sentence(s, eleven_api_key, request.language) for s in sentences]
-                    audio_chunks = await asyncio.gather(*tasks)
-                    audio_data = b"".join(audio_chunks)
+                    # Una sola síntesis continua para preservar entonación, pausas y naturalidad
+                    audio_data = await tts_elevenlabs_sentence(ai_response, eleven_api_key, request.language)
 
                     new_total = user_usage["chars_used"] + response_len
                     reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
@@ -522,14 +509,13 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
                         user=user,
                     )
                 except Exception as e:
-                    print(f"Error con ElevenLabs paralelo, usando edge_tts: {e}")
+                    print(f"Error con ElevenLabs, usando edge_tts: {e}")
                     use_mock_tts = True
             else:
                 if not eleven_api_key:
                     print("Falta ELEVENLABS_API_KEY. Usando edge_tts.")
                 else:
                     print(f"Límite de ElevenLabs alcanzado para usuario {safe_user_id(user_id)[:8]}…. Bloqueando ElevenLabs por 48h y usando edge_tts.")
-                    # Bloquear formalmente la cuenta al 100% consumido por las próximas 48 horas para que un refresh no reactive ElevenLabs
                     user_usage = update_user_tts_usage(
                         user_id,
                         MAX_CHARS,
@@ -540,23 +526,9 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
                     )
                 use_mock_tts = True
 
-        # Fallback edge_tts: también concurrente por oraciones
         if use_mock_tts:
             await ensure_connected(http_request)
-            try:
-                tasks = [tts_edge_sentence(s, request.language) for s in sentences]
-                audio_chunks = await asyncio.gather(*tasks)
-                audio_data = b"".join(audio_chunks)
-            except Exception as e:
-                print(f"Error con edge_tts paralelo: {e}")
-                # Último fallback: edge_tts sobre texto completo
-                import edge_tts
-                voice_name = "en-US-ChristopherNeural" if request.language == "en" else "es-CO-SalomeNeural"
-                communicate = edge_tts.Communicate(ai_response, voice_name, rate="+20%", volume="+5%")
-                audio_data = b""
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        audio_data += chunk["data"]
+            audio_data = await tts_edge_sentence(ai_response, request.language)
 
         # AX Voice es exclusivamente conversacional (sin apertura automática de URLs)
         url_to_open = None
@@ -596,6 +568,172 @@ async def process_voice_chat(request: ChatRequest, http_request: Request, user: 
         if action_task and not action_task.done():
             action_task.cancel()
         raise HTTPException(status_code=500, detail=f"Error en el servidor: {str(e)}")
+
+@app.post("/api/voice_chat/stream")
+async def process_voice_chat_stream(request: ChatRequest, http_request: Request, user: AuthUser = Depends(get_optional_user)):
+    """
+    Streaming SSE para AX Voice:
+    - Orquesta Router (.md) + Memory Agent.
+    - Agrupa tokens en bloques conversacionales naturales (>= 90 chars en fin de oración)
+      para sintetizar audio sin cortar la prosodia y enviarlo por chunks en tiempo real.
+    """
+    user_id = resolve_user_id(user, request.user_id)
+    check_rate_limit(f"voice:{user_id}", limit=30, window_seconds=60)
+
+    langchain_msgs = []
+    for msg in request.messages:
+        role = msg.role.lower()
+        if role == "user":
+            langchain_msgs.append(HumanMessage(content=msg.content))
+        elif role in ["ai", "assistant"]:
+            langchain_msgs.append(AIMessage(content=msg.content))
+
+    if not langchain_msgs:
+        raise HTTPException(status_code=400, detail="El historial está vacío.")
+
+    resolved_name = request.user_name or (user.email.split("@")[0] if user and user.email else None)
+    language = request.language or "es"
+    messages = await run_in_threadpool(prepare_voice_messages, langchain_msgs, language, resolved_name)
+
+    async def event_stream():
+        try:
+            user_usage = get_user_tts_usage(user_id, user=user)
+            is_quota_locked = bool(user_usage.get("exhausted")) or user_usage["chars_used"] >= MAX_CHARS
+            use_mock_tts = bool(request.use_mock_tts) or is_quota_locked
+            eleven_api_key = os.getenv("ELEVENLABS_API_KEY")
+
+            if not use_mock_tts and not eleven_api_key:
+                use_mock_tts = True
+
+            full_text = ""
+            clause_buffer = ""
+            chunk_index = 0
+            chars_consumed_now = 0
+
+            async def _synth_and_emit(text_block: str):
+                nonlocal use_mock_tts, user_usage, chunk_index, chars_consumed_now
+                clean_block = clean_text_for_tts(text_block)
+                if not clean_block:
+                    return None
+
+                if await http_request.is_disconnected():
+                    raise ClientDisconnected()
+
+                audio_bytes = b""
+                if not use_mock_tts and eleven_api_key:
+                    projected = user_usage["chars_used"] + chars_consumed_now + len(clean_block)
+                    if projected <= MAX_CHARS:
+                        try:
+                            audio_bytes = await tts_elevenlabs_sentence(clean_block, eleven_api_key, language)
+                            chars_consumed_now += len(clean_block)
+                        except Exception as tts_err:
+                            print(f"[Voice Stream] ElevenLabs fallback a Edge TTS: {tts_err}")
+                            use_mock_tts = True
+                    else:
+                        use_mock_tts = True
+
+                if use_mock_tts or not audio_bytes:
+                    audio_bytes = await tts_edge_sentence(clean_block, language)
+
+                b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                payload = {
+                    "type": "audio_chunk",
+                    "index": chunk_index,
+                    "text": clean_block,
+                    "audio_base64": b64,
+                }
+                chunk_index += 1
+                return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+            async def _run_stream(target_llm):
+                nonlocal full_text, clause_buffer
+                async for token_chunk in target_llm.astream(messages):
+                    if await http_request.is_disconnected():
+                        raise ClientDisconnected()
+                    token = token_chunk.content or ""
+                    if not token:
+                        continue
+                    full_text += token
+                    clause_buffer += token
+                    # Emitir solo cuando hay un bloque natural suficiente (>= 90 chars y fin de oración)
+                    if len(clause_buffer) >= 90 and re.search(r'[.!?…]\s*$', clause_buffer):
+                        to_emit = clause_buffer
+                        clause_buffer = ""
+                        sse_line = await _synth_and_emit(to_emit)
+                        if sse_line:
+                            yield sse_line
+
+            try:
+                async for line in _run_stream(llm):
+                    yield line
+            except ClientDisconnected:
+                return
+            except Exception as primary_err:
+                print(f"[Voice Stream] Fallback a voice_fallback_llm: {primary_err}")
+                full_text = ""
+                clause_buffer = ""
+                async for line in _run_stream(voice_fallback_llm):
+                    yield line
+
+            if clause_buffer.strip():
+                sse_line = await _synth_and_emit(clause_buffer)
+                if sse_line:
+                    yield sse_line
+
+            # Persistir consumo de ElevenLabs si hubo caracteres consumidos
+            if chars_consumed_now > 0:
+                new_total = user_usage["chars_used"] + chars_consumed_now
+                reached_limit = new_total >= MAX_CHARS or (MAX_CHARS - new_total < 40)
+                user_usage = update_user_tts_usage(
+                    user_id,
+                    new_total,
+                    user_usage["start_time"],
+                    exhausted=reached_limit,
+                    reset_at=(time.time() + RESET_SECONDS) if reached_limit else user_usage.get("reset_at"),
+                    user=user,
+                )
+            elif not is_quota_locked and not use_mock_tts and eleven_api_key and user_usage["chars_used"] >= MAX_CHARS:
+                user_usage = update_user_tts_usage(
+                    user_id,
+                    MAX_CHARS,
+                    user_usage["start_time"],
+                    exhausted=True,
+                    reset_at=time.time() + RESET_SECONDS,
+                    user=user,
+                )
+
+            user_usage = get_user_tts_usage(user_id, user=user)
+            current_time = time.time()
+            reset_at = float(user_usage.get("reset_at") or (user_usage["start_time"] + RESET_SECONDS))
+            hours_until_reset = round(max(0.0, reset_at - current_time) / 3600.0, 1)
+            available_chars = 0 if user_usage.get("exhausted") else max(0, MAX_CHARS - user_usage["chars_used"])
+
+            done_payload = {
+                "type": "done",
+                "reply": clean_text_for_tts(full_text),
+                "used_engine": "edge" if use_mock_tts else "elevenlabs",
+                "chars_used": user_usage["chars_used"],
+                "max_chars": MAX_CHARS,
+                "available_chars": available_chars,
+                "hours_until_reset": hours_until_reset,
+                "reset_at": reset_at,
+                "exhausted": bool(user_usage.get("exhausted")),
+            }
+            yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+        except ClientDisconnected:
+            return
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.get("/api/tts_status")
 async def get_tts_status(user_id: Optional[str] = "default_user", user: AuthUser = Depends(get_optional_user)):
