@@ -44,7 +44,7 @@ def _keyword_fallback_modules(user_input: str) -> List[str]:
     text = (user_input or "").lower()
     mapping = [
         ("servex", ["servex", "alysa", "cet", "xml", "db3", "catálogo", "catalogo"]),
-        ("platform_tools", ["api", "sub-api", "qlora", "entrenar", "gguf", "library", "biblioteca", "panel", "voz", "voice"]),
+        ("platform_tools", ["api", "sub-api", "qlora", "entrenar", "gguf", "library", "biblioteca", "panel", "voz", "voice", "offline", "sin internet", "glynne-ai", "glynne-ax-fit", "ax-fit", "vram", "paquete", "pypi"]),
         ("methodology", ["metodolog", "auditar", "harness", "hitl", "determinis", "cómo trabajan"]),
         ("solutions", ["solucion", "qa ", "rag", "extracción", "extraccion", "automatiz"]),
         ("industries", ["industria", "sector", "salud", "finanza", "legal", "logística", "logistica", "retail"]),

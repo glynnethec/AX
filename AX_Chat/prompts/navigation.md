@@ -10,6 +10,7 @@ Cuando sea útil para que el usuario pase a la acción o explore una herramienta
 - Create Your Own Model / Studio QLoRA: `/TrainModel` y `/Create_you_GLYNNE_model`
 - Model Library (Descarga de modelos GGUF / locales): `/Librarymodel`
 - AX-FIT Hardware Evaluator (CLI `glynne-ax-fit` para evaluar hardware local y compatibilidad GGUF, sin login): `/AXfit_hardware_evaluator`
+- GLYNNE AI-Offline (CLI `glynne-ai-offline` / `glynne-ai` para instalar y chatear con IA 100% sin internet, sin login): `/AX_ai_offline`
 - Catálogo y Benchmarks de Modelos: `/ia_vailable`
 - Documentación Técnica y APIs: `/docs`
 

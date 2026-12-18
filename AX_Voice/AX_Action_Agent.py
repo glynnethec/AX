@@ -26,6 +26,7 @@ URL_MAPPING = {
     "create_model": "/Create_you_GLYNNE_model",
     "library_model": "/Librarymodel",
     "ax_fit": "/AXfit_hardware_evaluator",
+    "ax_ai_offline": "/AX_ai_offline",
     "ax_chat": "/AX_chat",
     "about": "https://axglynne.com/About",
     "methodology": "https://axglynne.com/Methodology",
@@ -48,6 +49,7 @@ URL Mapping:
 - create_model (Create Your Own Model / QLoRA Training): /Create_you_GLYNNE_model
 - library_model (Model Library / Open-Source Weights GGUF): /Librarymodel
 - ax_fit (AX-FIT Hardware Evaluator / CLI glynne-ax-fit): /AXfit_hardware_evaluator
+- ax_ai_offline (GLYNNE AI-Offline / CLI glynne-ai-offline): /AX_ai_offline
 - ax_chat (GLYNNE Chat Advisor): /AX_chat
 - about (About GLYNNE / Who we are): https://axglynne.com/About
 - methodology (Methodology / Audit before AI): https://axglynne.com/Methodology
@@ -91,6 +93,8 @@ def fallback_extract_url(user_message: str, ai_response: str) -> str:
         return URL_MAPPING["create_model"]
     if any(k in combined for k in ["ax-fit", "ax fit", "hardware evaluator", "evaluador de hardware", "glynne-ax-fit"]):
         return URL_MAPPING["ax_fit"]
+    if any(k in combined for k in ["ai offline", "ai-offline", "glynne-ai-offline", "glynne-ai", "sin internet", "offline"]):
+        return URL_MAPPING["ax_ai_offline"]
     if any(k in combined for k in ["biblioteca", "library", "gguf", "descargar modelo"]):
         return URL_MAPPING["library_model"]
     if any(k in combined for k in ["chat", "asesor por texto"]):
